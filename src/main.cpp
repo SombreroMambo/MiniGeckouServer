@@ -433,6 +433,7 @@ static volatile uint64_t sBpLastHitTick = 0;
 static volatile uint32_t sBpTotal = 0;
 
 static BOOL DsiCallback(OSContext *ctx) {
+    sDsiCalls = sDsiCalls + 1;
     uint32_t bp = sBpAddr;
     // DSISR bit 0x00400000 = "data breakpoint matched". Also check the address, to be sure it's ours.
     if (bp && (ctx->dsisr & 0x00400000) && ((ctx->dar & ~7u) == (bp & ~7u))) {
@@ -455,9 +456,12 @@ static BOOL DsiCallback(OSContext *ctx) {
     return FALSE;      // not ours: the normal crash handling happens
 }
 
+static volatile int sDabrResult = -1;   // v6.4: what OSSetDABR answered (1 = accepted, 0 = refused)
+static volatile uint32_t sDsiCalls = 0; // v6.4: how often our DSI callback ran at all
+
 static bool BpArm() {
     if (!sSetDABR || !sBpAddr) return false;
-    sSetDABR(TRUE, sBpAddr & ~7u, sBpRead ? TRUE : FALSE, sBpWrite ? TRUE : FALSE);
+    sDabrResult = sSetDABR(TRUE, sBpAddr & ~7u, sBpRead ? TRUE : FALSE, sBpWrite ? TRUE : FALSE) ? 1 : 0;
     sBpArmed = true;
     return true;
 }
@@ -1256,14 +1260,14 @@ static void CmdBpSet(int fd, const std::vector<std::string> &a) {
     sBpRearm = rearm;
     sBpAddr  = addr;
     BpArm();
-    SendF(fd, "OK BPSET %08X %s%s%s\n", (unsigned) addr, sBpRead ? "R" : "", sBpWrite ? "W" : "", rearm ? "" : " NOREARM");
+    SendF(fd, "OK BPSET %08X %s%s%s DABR=%d\n", (unsigned) addr, sBpRead ? "R" : "", sBpWrite ? "W" : "", rearm ? "" : " NOREARM", (int) sDabrResult);
 }
 
 static void CmdBpHits(int fd) {
     std::string out;
     char buf[64];
     int n = sHitCount;
-    snprintf(buf, sizeof(buf), "OK BPHITS %d TOTAL %u ARMED %d BP %08X\n", n, (unsigned) sBpTotal, sBpArmed ? 1 : 0, (unsigned) sBpAddr);
+    snprintf(buf, sizeof(buf), "OK BPHITS %d TOTAL %u ARMED %d BP %08X DABR %d DSI %u\n", n, (unsigned) sBpTotal, sBpArmed ? 1 : 0, (unsigned) sBpAddr, (int) sDabrResult, (unsigned) sDsiCalls);
     out = buf;
     for (int i = 0; i < n; i++) {
         const BpHit &h = sHits[i];
