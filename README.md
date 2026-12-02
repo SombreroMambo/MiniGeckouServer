@@ -1,0 +1,34 @@
+# MiniGeckou Server v6 (Wii U side of MIYABI, port 7333)
+
+v6.1 adds TITLEINFO (game name + product code, used by MIYABI v18.2).
+v6 adds: write/read breakpoints, copy-every-frame (magnet / teleport), GamePad button activators
+and hold-to-add (flying). Needed for the "Live Tools" tab in MIYABI v18. Older MIYABI versions keep working.
+
+(Old v5 notes below.)
+
+Replaces the old MiniGeckoUServer.wps (v4). Old Mambo versions keep working with it.
+
+New: code-safe writes (Patch: NOP / Return / Word in Mambo no longer crash the game),
+fast binary dumps, searches that run on the Wii U, freeze, pointers, 8/16-bit reads/writes,
+title ID, code area / memory map and Wii U function names. Full command list: top of src/main.cpp,
+or send HELP.
+
+## Build it on GitHub (same as MamboFileLog)
+1. On github.com click **+** -> **New repository**, name it `MiniGeckouServer`, Create.
+2. Click **uploading an existing file** and drag in `Makefile`, `README.md` and the `src` folder. Commit.
+3. Click **Add file -> Create new file**. As the name, type `.github/workflows/build.yml`
+   and paste the contents of the `build.yml` file from this folder. Commit.
+4. Open the **Actions** tab. The build starts by itself. Wait for the green check.
+5. Click the finished run and download **MiniGeckoUServer** at the bottom (a ZIP with `MiniGeckoUServer.wps`).
+   A red cross = the build failed: open it, copy the red error lines and send them.
+
+## Install
+1. Turn the Wii U off and put the SD card in your laptop.
+2. In `sd:/wiiu/environments/aroma/plugins/`, move the old `MiniGeckoUServer.wps` to a backup folder on your laptop
+   (only ONE MiniGeckou may be in the plugins folder: both use port 7333).
+3. Copy the new `MiniGeckoUServer.wps` into `sd:/wiiu/environments/aroma/plugins/`.
+4. Put the SD card back, start the Wii U and Mario Kart 8, connect with Mambo.
+   The log should say `Successfully connected (OK MINIGECKOU 6)`.
+
+## Going back
+Delete the new file and put the old `MiniGeckoUServer.wps` back.
