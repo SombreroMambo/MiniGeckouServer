@@ -432,6 +432,9 @@ static volatile bool sBpArmed = false;
 static volatile uint64_t sBpLastHitTick = 0;
 static volatile uint32_t sBpTotal = 0;
 
+static volatile int sDabrResult = -1;   // v6.4: what OSSetDABR answered (1 = accepted, 0 = refused)
+static volatile uint32_t sDsiCalls = 0; // v6.4: how often our DSI callback ran at all
+
 static BOOL DsiCallback(OSContext *ctx) {
     sDsiCalls = sDsiCalls + 1;
     uint32_t bp = sBpAddr;
@@ -455,9 +458,6 @@ static BOOL DsiCallback(OSContext *ctx) {
     if (sPrevDsi) return sPrevDsi(ctx);
     return FALSE;      // not ours: the normal crash handling happens
 }
-
-static volatile int sDabrResult = -1;   // v6.4: what OSSetDABR answered (1 = accepted, 0 = refused)
-static volatile uint32_t sDsiCalls = 0; // v6.4: how often our DSI callback ran at all
 
 static bool BpArm() {
     if (!sSetDABR || !sBpAddr) return false;
