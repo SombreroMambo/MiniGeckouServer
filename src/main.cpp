@@ -461,6 +461,12 @@ static BOOL DsiCallback(OSContext *ctx) {
 
 static bool BpArm() {
     if (!sSetDABR || !sBpAddr) return false;
+    // v6.5: attach our catcher again each time (another plugin or the game may have replaced it).
+    {
+        OSExceptionCallbackFn prev = OSSetExceptionCallbackEx(OS_EXCEPTION_MODE_GLOBAL_ALL_CORES, OS_EXCEPTION_TYPE_DSI, DsiCallback);
+        if (prev != DsiCallback && prev != nullptr) sPrevDsi = prev;
+        sDsiInstalled = true;
+    }
     sDabrResult = sSetDABR(TRUE, sBpAddr & ~7u, sBpRead ? TRUE : FALSE, sBpWrite ? TRUE : FALSE) ? 1 : 0;
     sBpArmed = true;
     return true;
