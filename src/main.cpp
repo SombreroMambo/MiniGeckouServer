@@ -85,7 +85,7 @@
 
 WUPS_PLUGIN_NAME("MiniGeckou Server");
 WUPS_PLUGIN_DESCRIPTION("MiniGeckou memory server for MIYABI (port 7333) - v6, breakpoints, copy, buttons");
-WUPS_PLUGIN_VERSION("v0.6.1");
+WUPS_PLUGIN_VERSION("v0.6.2");
 WUPS_PLUGIN_AUTHOR("MiniGeckou");
 WUPS_PLUGIN_LICENSE("MIT");
 
@@ -901,7 +901,7 @@ static void CmdDump(int fd, const std::vector<std::string> &a, bool binary) {
     if (binary) {
         SendF(fd, "OK DUMPBIN START %08X LENGTH %08X\n", (unsigned) start, (unsigned) length);
         // Copy through a buffer so the game can't change bytes halfway through a send() call.
-        static uint8_t chunk[0x10000];
+        static uint8_t chunk[0x40000];
         uint32_t done = 0;
         while (done < length) {
             uint32_t n = length - done > sizeof(chunk) ? sizeof(chunk) : length - done;
@@ -1354,7 +1354,7 @@ static bool HandleCommand(int fd, const std::string &line) {
     for (auto &ch : cmd) ch = (char) toupper((unsigned char) ch);
 
     if (cmd == "PING") SendStr(fd, "OK MINIGECKOU 6\n");
-    else if (cmd == "VERSION") SendStr(fd, "OK MINIGECKOU 6 v0.6.1\n");
+    else if (cmd == "VERSION") SendStr(fd, "OK MINIGECKOU 6 v0.6.2\n");
     else if (cmd == "HELP") CmdHelp(fd);
     else if (cmd == "QUIT") { SendStr(fd, "OK BYE\n"); return false; }
     else if (cmd == "READ32") CmdRead(fd, a, 32);
@@ -1403,6 +1403,13 @@ static void ServerLoop() {
 
     int one = 1;
     setsockopt(listenFd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+    // v6.2: faster transfers (bigger TCP window). Same tricks FTP servers on the Wii U use.
+#ifdef SO_WINSCALE
+    setsockopt(listenFd, SOL_SOCKET, SO_WINSCALE, &one, sizeof(one));
+#endif
+#ifdef SO_TCPSACK
+    setsockopt(listenFd, SOL_SOCKET, SO_TCPSACK, &one, sizeof(one));
+#endif
 
     sockaddr_in addr{};
     addr.sin_family      = AF_INET;
@@ -1424,6 +1431,17 @@ static void ServerLoop() {
 
         int client = accept(listenFd, nullptr, nullptr);
         if (client < 0) continue;
+        {
+            int buf = 0x40000;   // 256 KB send/receive buffers instead of the small default
+            setsockopt(client, SOL_SOCKET, SO_SNDBUF, &buf, sizeof(buf));
+            setsockopt(client, SOL_SOCKET, SO_RCVBUF, &buf, sizeof(buf));
+#ifdef SO_WINSCALE
+            setsockopt(client, SOL_SOCKET, SO_WINSCALE, &one, sizeof(one));
+#endif
+#ifdef SO_TCPSACK
+            setsockopt(client, SOL_SOCKET, SO_TCPSACK, &one, sizeof(one));
+#endif
+        }
 
         Conn c{client, std::string()};
         std::string line;
