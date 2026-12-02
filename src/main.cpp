@@ -1054,7 +1054,10 @@ static void CmdFreeze(int fd, const std::vector<std::string> &a) {
     if (!RangeValid(addr, bits / 8)) { SendStr(fd, "ERR BAD_ADDRESS\n"); return; }
     OSLockMutex(&sFreezeMutex);
     int i = 0;
-    for (; i < sFreezeCount; i++) if (sFreeze[i].addr == addr) break;
+    // v6.3: same address is only replaced when the buttons AND the kind are the same too,
+    // so "fly up on X" and "fly down on B" on one address can both run.
+    for (; i < sFreezeCount; i++)
+        if (sFreeze[i].addr == addr && sFreeze[i].act.btn == act.btn && sFreeze[i].kind == kind) break;
     if (i == sFreezeCount) {
         if (sFreezeCount >= MAX_FREEZE) { OSUnlockMutex(&sFreezeMutex); SendStr(fd, "ERR FREEZE_FULL\n"); return; }
         sFreezeCount++;
@@ -1077,12 +1080,11 @@ static void CmdUnfreeze(int fd, const std::vector<std::string> &a, bool all) {
     uint32_t addr;
     if (a.size() < 2 || !ParseHex(a[1], addr)) { OSUnlockMutex(&sFreezeMutex); SendStr(fd, "ERR USAGE UNFREEZE ADDRESS\n"); return; }
     bool found = false;
-    for (int i = 0; i < sFreezeCount; i++) {
-        if (sFreeze[i].addr != addr) continue;
+    for (int i = 0; i < sFreezeCount;) {   // v6.3: removes every entry on this address
+        if (sFreeze[i].addr != addr) { i++; continue; }
         sFreeze[i] = sFreeze[sFreezeCount - 1];
         sFreezeCount--;
         found = true;
-        break;
     }
     int count = sFreezeCount;
     OSUnlockMutex(&sFreezeMutex);
