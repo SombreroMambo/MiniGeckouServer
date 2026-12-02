@@ -432,6 +432,7 @@ static volatile bool sBpArmed = false;
 static volatile uint64_t sBpLastHitTick = 0;
 static volatile uint32_t sBpTotal = 0;
 
+static volatile uint32_t sDabrBtBit = 0;   // v6.6: 0 or 4 (DABR bit 29, "translation enable", must match MSR[DR])
 static volatile int sDabrResult = -1;   // v6.4: what OSSetDABR answered (1 = accepted, 0 = refused)
 static volatile uint32_t sDsiCalls = 0; // v6.4: how often our DSI callback ran at all
 
@@ -467,7 +468,7 @@ static bool BpArm() {
         if (prev != DsiCallback && prev != nullptr) sPrevDsi = prev;
         sDsiInstalled = true;
     }
-    sDabrResult = sSetDABR(TRUE, sBpAddr & ~7u, sBpRead ? TRUE : FALSE, sBpWrite ? TRUE : FALSE) ? 1 : 0;
+    sDabrResult = sSetDABR(TRUE, (sBpAddr & ~7u) | sDabrBtBit, sBpRead ? TRUE : FALSE, sBpWrite ? TRUE : FALSE) ? 1 : 0;
     sBpArmed = true;
     return true;
 }
@@ -1264,9 +1265,35 @@ static void CmdBpSet(int fd, const std::vector<std::string> &a) {
     sBpWrite  = m.find('W') != std::string::npos;
     if (!sBpRead && !sBpWrite) sBpWrite = true;
     sBpRearm = rearm;
+
+    // v6.6 self-test: arm as a READ breakpoint, read the address ourselves, see if our catcher runs.
+    // Try without and with the DABR "translation" bit (bit 29 = value 4).
+    const char *selftest = "NONE";
+    {
+        bool wantR = sBpRead, wantW = sBpWrite;
+        const uint32_t tryBits[2] = {0, 4};
+        for (int t = 0; t < 2; t++) {
+            sDabrBtBit = tryBits[t];
+            sBpRead = true; sBpWrite = false; sBpRearm = false;
+            sBpAddr = addr;
+            uint32_t before = sDsiCalls;
+            BpArm();
+            volatile uint32_t probe = *(volatile uint32_t *) (addr & ~3u);
+            (void) probe;
+            OSSleepTicks(OSMillisecondsToTicks(2));
+            bool fired = sDsiCalls != before;
+            BpOff();
+            if (fired) { selftest = t == 0 ? "OK" : "OK_BT"; break; }
+        }
+        if (selftest[0] == 'N') sDabrBtBit = 4;   // nothing fired: keep the bit on (games run with translation on)
+        sHitCount = 0; sBpTotal = 0;
+        sBpRead = wantR; sBpWrite = wantW;
+        if (!sBpRead && !sBpWrite) sBpWrite = true;
+        sBpRearm = rearm;
+    }
     sBpAddr  = addr;
     BpArm();
-    SendF(fd, "OK BPSET %08X %s%s%s DABR=%d\n", (unsigned) addr, sBpRead ? "R" : "", sBpWrite ? "W" : "", rearm ? "" : " NOREARM", (int) sDabrResult);
+    SendF(fd, "OK BPSET %08X %s%s%s DABR=%d SELFTEST=%s\n", (unsigned) addr, sBpRead ? "R" : "", sBpWrite ? "W" : "", rearm ? "" : " NOREARM", (int) sDabrResult, selftest);
 }
 
 static void CmdBpHits(int fd) {
