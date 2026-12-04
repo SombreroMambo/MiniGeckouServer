@@ -85,7 +85,7 @@
 
 WUPS_PLUGIN_NAME("MiniGeckou Server");
 WUPS_PLUGIN_DESCRIPTION("MiniGeckou memory server for MIYABI (port 7333) - v6, breakpoints, copy, buttons");
-WUPS_PLUGIN_VERSION("v0.6.1");
+WUPS_PLUGIN_VERSION("v0.6.7");
 WUPS_PLUGIN_AUTHOR("MiniGeckou");
 WUPS_PLUGIN_LICENSE("MIT");
 
@@ -303,9 +303,32 @@ static void *CoreinitFunction(const char *name) {
 // VPADRead is hooked, so the plugin knows which GamePad buttons are held right now.
 static std::atomic<uint32_t> sButtons{0};
 
+// v6.7 AUTOHOLD: the plugin pretends some buttons are held (e.g. always sprint).
+// sAutoMask = buttons to hold, sAutoCombo = buttons that switch it on/off (0 = always on).
+static std::atomic<uint32_t> sAutoMask{0};
+static std::atomic<uint32_t> sAutoCombo{0};
+static std::atomic<bool> sAutoOn{false};
+static uint32_t sAutoPrevReal = 0;
+
 DECL_FUNCTION(int32_t, VPADRead, VPADChan chan, VPADStatus *buffers, uint32_t count, VPADReadError *outError) {
     int32_t r = real_VPADRead(chan, buffers, count, outError);
-    if (r > 0 && buffers && (!outError || *outError == VPAD_READ_SUCCESS)) sButtons.store(buffers[0].hold);
+    if (r > 0 && buffers && (!outError || *outError == VPAD_READ_SUCCESS)) {
+        uint32_t real = buffers[0].hold;
+        sButtons.store(real);   // activators see the REAL buttons, not the auto-held ones
+        uint32_t mask = sAutoMask.load(), combo = sAutoCombo.load();
+        if (mask) {
+            if (combo && (real & combo) == combo && (sAutoPrevReal & combo) != combo) sAutoOn.store(!sAutoOn.load());
+            if (sAutoOn.load() || !combo) {
+                for (int32_t i = 0; i < r; i++) {
+                    uint32_t newly = mask & ~buffers[i].hold;
+                    buffers[i].hold |= mask;
+                    buffers[i].release &= ~mask;
+                    if (i == 0 && (sAutoPrevReal & mask) == 0 && newly) buffers[i].trigger |= newly & ~real;
+                }
+            }
+        }
+        sAutoPrevReal = real;
+    }
     return r;
 }
 WUPS_MUST_REPLACE(VPADRead, WUPS_LOADER_LIBRARY_VPAD, VPADRead);
@@ -1381,7 +1404,7 @@ static void CmdHelp(int fd) {
             "MEMMAP | MODULES | SYMBOL A | TITLE | TITLEINFO | KINFO A | KTEST FLUSH A / SC / LIB\n"
             "FREEZE A V [8|16|32] [BTN=hex] [MODE=HOLD|TOGGLE] [ADDF] | UNFREEZE A | UNFREEZEALL | FREEZELIST\n"
             "COPY ID SRC DST COUNT [OX OY OZ] [BTN=hex] [MODE=..] | UNCOPY ID | COPYCLEAR | COPYLIST  (SRC/DST: A or A>OFF>OFF)\n"
-            "BUTTONS | BPSET A [R|W|RW] [NOREARM] | BPHITS | BPRESET | BPCLEAR\n"
+            "BUTTONS | AUTOHOLD MASK [COMBO] | BPSET A [R|W|RW] [NOREARM] | BPHITS | BPRESET | BPCLEAR\n"
             "END HELP\n");
 }
 
@@ -1393,7 +1416,7 @@ static bool HandleCommand(int fd, const std::string &line) {
     for (auto &ch : cmd) ch = (char) toupper((unsigned char) ch);
 
     if (cmd == "PING") SendStr(fd, "OK MINIGECKOU 6\n");
-    else if (cmd == "VERSION") SendStr(fd, "OK MINIGECKOU 6 v0.6.1\n");
+    else if (cmd == "VERSION") SendStr(fd, "OK MINIGECKOU 6 v0.6.7\n");
     else if (cmd == "HELP") CmdHelp(fd);
     else if (cmd == "QUIT") { SendStr(fd, "OK BYE\n"); return false; }
     else if (cmd == "READ32") CmdRead(fd, a, 32);
@@ -1426,6 +1449,18 @@ static bool HandleCommand(int fd, const std::string &line) {
     else if (cmd == "COPYCLEAR") CmdUncopy(fd, a, true);
     else if (cmd == "COPYLIST") CmdCopyList(fd);
     else if (cmd == "BUTTONS") SendF(fd, "OK BUTTONS %08X\n", (unsigned) sButtons.load());
+    else if (cmd == "AUTOHOLD") {
+        // AUTOHOLD <mask> [combo]   mask 0 = off. combo 0/missing = always on, otherwise combo toggles it (starts ON).
+        unsigned mask = 0, combo = 0;
+        int n = 0;
+        if (a.size() >= 2) { mask = (unsigned) strtoul(a[1].c_str(), nullptr, 16); n = 1; }
+        if (a.size() >= 3) { combo = (unsigned) strtoul(a[2].c_str(), nullptr, 16); n = 2; }
+        if (n < 1) { SendF(fd, "OK AUTOHOLD MASK=%08X COMBO=%08X ON=%d\n", (unsigned) sAutoMask.load(), (unsigned) sAutoCombo.load(), sAutoOn.load() ? 1 : 0); }
+        else {
+            sAutoCombo.store(combo); sAutoMask.store(mask); sAutoOn.store(mask != 0);
+            SendF(fd, "OK AUTOHOLD MASK=%08X COMBO=%08X ON=%d\n", mask, combo, mask ? 1 : 0);
+        }
+    }
     else if (cmd == "BPSET") CmdBpSet(fd, a);
     else if (cmd == "BPHITS") CmdBpHits(fd);
     else if (cmd == "BPRESET") { sHitCount = 0; sBpTotal = 0; if (sBpAddr && !sBpArmed) BpArm(); SendStr(fd, "OK BPRESET\n"); }
