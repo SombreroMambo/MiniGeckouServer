@@ -4,6 +4,9 @@ on:
   push:
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -28,3 +31,16 @@ jobs:
         with:
           name: MiniGeckoUServer
           path: MiniGeckoUServer.wps
+
+      - name: Save the .wps to the "bin" branch (so it can be fetched with git)
+        if: github.ref == 'refs/heads/main'
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          mkdir -p /tmp/binout && cp MiniGeckoUServer.wps /tmp/binout/
+          cd /tmp/binout
+          git init -q
+          git config user.name "build-bot"
+          git config user.email "build-bot@users.noreply.github.com"
+          git add MiniGeckoUServer.wps
+          git commit -q -m "Build of ${GITHUB_SHA}"
+          git push -q -f "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${GITHUB_REPOSITORY}.git" HEAD:bin
