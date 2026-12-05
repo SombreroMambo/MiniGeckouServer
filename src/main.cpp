@@ -85,7 +85,7 @@
 
 WUPS_PLUGIN_NAME("MiniGeckou Server");
 WUPS_PLUGIN_DESCRIPTION("MiniGeckou memory server for MIYABI (port 7333) - v6, breakpoints, copy, buttons");
-WUPS_PLUGIN_VERSION("v0.6.7");
+WUPS_PLUGIN_VERSION("v0.6.8");
 WUPS_PLUGIN_AUTHOR("MiniGeckou");
 WUPS_PLUGIN_LICENSE("MIT");
 
@@ -310,6 +310,15 @@ static std::atomic<uint32_t> sAutoCombo{0};
 static std::atomic<bool> sAutoOn{false};
 static uint32_t sAutoPrevReal = 0;
 
+// v6.8 TURBO: the plugin presses + releases buttons over and over (e.g. spam-throw grenades).
+// sTurboMask = buttons, sTurboCombo = on/off combo (0 = always on), sTurboPeriod = frames down (and frames up).
+static std::atomic<uint32_t> sTurboMask{0};
+static std::atomic<uint32_t> sTurboCombo{0};
+static std::atomic<uint32_t> sTurboPeriod{4};
+static std::atomic<bool> sTurboOn{false};
+static uint32_t sTurboFrame = 0;
+static bool sTurboWasDown = false;
+
 DECL_FUNCTION(int32_t, VPADRead, VPADChan chan, VPADStatus *buffers, uint32_t count, VPADReadError *outError) {
     int32_t r = real_VPADRead(chan, buffers, count, outError);
     if (r > 0 && buffers && (!outError || *outError == VPAD_READ_SUCCESS)) {
@@ -325,6 +334,31 @@ DECL_FUNCTION(int32_t, VPADRead, VPADChan chan, VPADStatus *buffers, uint32_t co
                     buffers[i].release &= ~mask;
                     if (i == 0 && (sAutoPrevReal & mask) == 0 && newly) buffers[i].trigger |= newly & ~real;
                 }
+            }
+        }
+        uint32_t tmask = sTurboMask.load(), tcombo = sTurboCombo.load();
+        if (tmask) {
+            if (tcombo && (real & tcombo) == tcombo && (sAutoPrevReal & tcombo) != tcombo) { sTurboOn.store(!sTurboOn.load()); sTurboFrame = 0; }
+            if (sTurboOn.load() || !tcombo) {
+                uint32_t per = sTurboPeriod.load(); if (per < 1) per = 1;
+                bool down = ((sTurboFrame / per) % 2) == 0;
+                sTurboFrame++;
+                for (int32_t i = 0; i < r; i++) {
+                    if (down) {
+                        buffers[i].hold |= tmask;
+                        buffers[i].release &= ~tmask;
+                        if (i == 0 && !sTurboWasDown) buffers[i].trigger |= tmask;
+                    } else {
+                        uint32_t realT = real & tmask;          // don't hide buttons you really hold
+                        buffers[i].hold = (buffers[i].hold & ~tmask) | realT;
+                        buffers[i].trigger &= ~(tmask & ~realT);
+                        if (i == 0 && sTurboWasDown) buffers[i].release |= tmask & ~realT;
+                    }
+                }
+                sTurboWasDown = down;
+            } else if (sTurboWasDown) {
+                buffers[0].release |= tmask & ~real;
+                sTurboWasDown = false;
             }
         }
         sAutoPrevReal = real;
@@ -1404,7 +1438,7 @@ static void CmdHelp(int fd) {
             "MEMMAP | MODULES | SYMBOL A | TITLE | TITLEINFO | KINFO A | KTEST FLUSH A / SC / LIB\n"
             "FREEZE A V [8|16|32] [BTN=hex] [MODE=HOLD|TOGGLE] [ADDF] | UNFREEZE A | UNFREEZEALL | FREEZELIST\n"
             "COPY ID SRC DST COUNT [OX OY OZ] [BTN=hex] [MODE=..] | UNCOPY ID | COPYCLEAR | COPYLIST  (SRC/DST: A or A>OFF>OFF)\n"
-            "BUTTONS | AUTOHOLD MASK [COMBO] | BPSET A [R|W|RW] [NOREARM] | BPHITS | BPRESET | BPCLEAR\n"
+            "BUTTONS | AUTOHOLD MASK [COMBO] | TURBO MASK [COMBO] [FRAMES] | BPSET A [R|W|RW] [NOREARM] | BPHITS | BPRESET | BPCLEAR\n"
             "END HELP\n");
 }
 
@@ -1416,7 +1450,7 @@ static bool HandleCommand(int fd, const std::string &line) {
     for (auto &ch : cmd) ch = (char) toupper((unsigned char) ch);
 
     if (cmd == "PING") SendStr(fd, "OK MINIGECKOU 6\n");
-    else if (cmd == "VERSION") SendStr(fd, "OK MINIGECKOU 6 v0.6.7\n");
+    else if (cmd == "VERSION") SendStr(fd, "OK MINIGECKOU 6 v0.6.8\n");
     else if (cmd == "HELP") CmdHelp(fd);
     else if (cmd == "QUIT") { SendStr(fd, "OK BYE\n"); return false; }
     else if (cmd == "READ32") CmdRead(fd, a, 32);
@@ -1459,6 +1493,20 @@ static bool HandleCommand(int fd, const std::string &line) {
         else {
             sAutoCombo.store(combo); sAutoMask.store(mask); sAutoOn.store(mask != 0);
             SendF(fd, "OK AUTOHOLD MASK=%08X COMBO=%08X ON=%d\n", mask, combo, mask ? 1 : 0);
+        }
+    }
+    else if (cmd == "TURBO") {
+        // TURBO <mask> [combo] [frames]   mask 0 = off. combo 0 = always on, otherwise combo toggles it (starts ON).
+        // frames = how many frames the button stays down (and then up). 4 = about 7 presses per second.
+        if (a.size() < 2) { SendF(fd, "OK TURBO MASK=%08X COMBO=%08X FRAMES=%u ON=%d\n", (unsigned) sTurboMask.load(), (unsigned) sTurboCombo.load(), (unsigned) sTurboPeriod.load(), sTurboOn.load() ? 1 : 0); }
+        else {
+            unsigned mask = (unsigned) strtoul(a[1].c_str(), nullptr, 16);
+            unsigned combo = a.size() >= 3 ? (unsigned) strtoul(a[2].c_str(), nullptr, 16) : 0;
+            unsigned fr = a.size() >= 4 ? (unsigned) strtoul(a[3].c_str(), nullptr, 10) : 4;
+            if (fr < 1) fr = 1; if (fr > 120) fr = 120;
+            sTurboPeriod.store(fr); sTurboCombo.store(combo); sTurboFrame = 0; sTurboWasDown = false;
+            sTurboMask.store(mask); sTurboOn.store(mask != 0);
+            SendF(fd, "OK TURBO MASK=%08X COMBO=%08X FRAMES=%u ON=%d\n", mask, combo, fr, mask ? 1 : 0);
         }
     }
     else if (cmd == "BPSET") CmdBpSet(fd, a);
