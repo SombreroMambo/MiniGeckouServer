@@ -1,5 +1,8 @@
 name: Build MIYABI
 
+permissions:
+  contents: write
+
 on:
   push:
   workflow_dispatch:
@@ -19,3 +22,15 @@ jobs:
         with:
           name: MIYABI
           path: bin/Release/net8.0-windows/
+      - name: Save the build to the "miyabi-bin" branch
+        if: github.ref == 'refs/heads/miyabi'
+        shell: bash
+        run: |
+          mkdir -p /tmp/out && cd bin/Release/net8.0-windows && 7z a /tmp/out/MIYABI_build.zip . > /dev/null
+          cd /tmp/out
+          git init -q
+          git config user.name "build-bot"
+          git config user.email "build-bot@users.noreply.github.com"
+          git add MIYABI_build.zip
+          git commit -q -m "MIYABI build of ${GITHUB_SHA}"
+          git push -q -f "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${GITHUB_REPOSITORY}.git" HEAD:miyabi-bin
