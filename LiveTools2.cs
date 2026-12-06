@@ -156,6 +156,7 @@ namespace Mambo
             bar.Controls.Add(chkLtStLive);
             AddButton(bar, "Add to Cheats", 100, LtStAddToCheats, "Adds the selected rows to Cheats (as pointer lines if you typed a pointer).");
             AddButton(bar, "Copy", 50, delegate { LtCopyGrid(gridLtSt); }, "Copies the list as text.");
+            LtStAddSnapshotButtons(bar);
             lblLtSt = NewLabel("Type an object address and click Go.");
             bar.Controls.Add(lblLtSt);
 
@@ -175,7 +176,9 @@ namespace Mambo
             AddGridColumn(gridLtSt, "Hex", "Hex");
             AddGridColumn(gridLtSt, "Kind", "Looks like");
             AddGridColumn(gridLtSt, "Val", "Value");
+            AddGridColumn(gridLtSt, "AB", "A → B");
             gridLtSt.Columns["Val"].FillWeight = 200;
+            gridLtSt.Columns["AB"].FillWeight = 220;
             gridLtSt.CellDoubleClick += async delegate (object s, DataGridViewCellEventArgs e) { if (e.RowIndex >= 0) await RunSafeAsync(delegate { return LtStDoubleClickAsync(e.RowIndex); }); };
 
             page.Controls.Add(gridLtSt);
@@ -276,6 +279,7 @@ namespace Mambo
                 row.DefaultCellStyle.ForeColor = diff ? changed : (kind == "POINTER" ? Color.RoyalBlue : Color.Empty);
             }
             lblLtSt.Text = "Object " + ltStStart.ToString("X8") + ": " + rows + " values, " + pointers + " pointers, " + floats + " floats." + (ltStBack.Count > 0 ? "  (Back: " + ltStBack.Count + ")" : "");
+            LtStDecorate();
         }
 
         private async Task LtStDoubleClickAsync(int rowIndex)
@@ -349,10 +353,12 @@ namespace Mambo
         private Label lblLtGr;
         private System.Windows.Forms.Timer ltGrTimer;
         private bool ltGrBusy;
-        private readonly List<double>[] ltGrData = { new List<double>(), new List<double>(), new List<double>(), new List<double>() };
-        private readonly uint[] ltGrAddr = new uint[4];
-        private readonly string[] ltGrType = new string[4];
-        private static readonly Color[] LtGrColors = { Color.DodgerBlue, Color.OrangeRed, Color.SeaGreen, Color.MediumPurple };
+        // v19.2: 8 lines instead of 4, and Export CSV.
+        private const int LtGrLines = 8;
+        private readonly List<double>[] ltGrData = Enumerable.Range(0, LtGrLines).Select(delegate (int i) { return new List<double>(); }).ToArray();
+        private readonly uint[] ltGrAddr = new uint[LtGrLines];
+        private readonly string[] ltGrType = new string[LtGrLines];
+        private static readonly Color[] LtGrColors = { Color.DodgerBlue, Color.OrangeRed, Color.SeaGreen, Color.MediumPurple, Color.Goldenrod, Color.DeepPink, Color.Teal, Color.SaddleBrown };
 
         private TabPage LtBuildGraphPage()
         {
@@ -361,6 +367,7 @@ namespace Mambo
             AddButton(bar, "Start", 60, async delegate { await RunSafeAsync(LtGrStartAsync); }, "Starts reading the ticked rows.");
             AddButton(bar, "Stop", 60, delegate { ltGrTimer.Stop(); lblLtGr.Text = "Stopped."; }, "Stops reading.");
             AddButton(bar, "Clear", 60, delegate { foreach (var l in ltGrData) l.Clear(); pnlLtGr.Invalidate(); }, "Empties the graph.");
+            AddButton(bar, "Export CSV", 85, LtGrExportCsv, "Saves the points of all lines to a CSV file (opens in Excel).");
             bar.Controls.Add(NewLabel("Every (ms):"));
             numLtGrMs = new NumericUpDown { Minimum = 50, Maximum = 5000, Value = 100, Increment = 50, Width = 70 };
             bar.Controls.Add(numLtGrMs);
@@ -370,12 +377,12 @@ namespace Mambo
             chkLtGrOwnScale = new CheckBox { Text = "Each line its own scale", Checked = true, AutoSize = true, Padding = new Padding(8, 6, 4, 0) };
             chkLtGrOwnScale.CheckedChanged += delegate { pnlLtGr.Invalidate(); };
             bar.Controls.Add(chkLtGrOwnScale);
-            lblLtGr = NewLabel("Fill in up to 4 addresses and click Start.");
+            lblLtGr = NewLabel("Fill in up to 8 addresses and click Start.");
             bar.Controls.Add(lblLtGr);
 
             gridLtGr = LtEditGrid();
             gridLtGr.Dock = DockStyle.Top;
-            gridLtGr.Height = 150;
+            gridLtGr.Height = 240;
             gridLtGr.Columns.Add(new DataGridViewCheckBoxColumn { Name = "On", HeaderText = "On", FillWeight = 25 });
             LtTextCol(gridLtGr, "Name", "Name", 80);
             LtTextCol(gridLtGr, "Addr", "Address or pointer", 120);
@@ -385,7 +392,7 @@ namespace Mambo
             LtTextCol(gridLtGr, "Now", "Now", 70).ReadOnly = true;
             LtTextCol(gridLtGr, "Min", "Min", 70).ReadOnly = true;
             LtTextCol(gridLtGr, "Max", "Max", 70).ReadOnly = true;
-            for (int i = 0; i < 4; i++)
+            for (int i = 0; i < LtGrLines; i++)
             {
                 int r = gridLtGr.Rows.Add();
                 gridLtGr.Rows[r].Cells["On"].Value = false;
@@ -394,6 +401,15 @@ namespace Mambo
                 gridLtGr.Rows[r].DefaultCellStyle.ForeColor = LtGrColors[i];
             }
             LtLoadGrid(gridLtGr, "ValueGraph.json");
+            while (gridLtGr.Rows.Count < LtGrLines) gridLtGr.Rows.Add();
+            for (int i = 0; i < LtGrLines; i++)
+            {
+                DataGridViewRow r = gridLtGr.Rows[i];
+                if (r.Cells["On"].Value == null) r.Cells["On"].Value = false;
+                if (LtCell(r, "Name").Length == 0) r.Cells["Name"].Value = "Line " + (i + 1) + " (" + LtGrColors[i].Name + ")";
+                if (LtCell(r, "Type").Length == 0) r.Cells["Type"].Value = "Float";
+                r.DefaultCellStyle.ForeColor = LtGrColors[i];
+            }
             gridLtGr.CellEndEdit += delegate { LtSaveGrid(gridLtGr, "ValueGraph.json"); };
 
             pnlLtGr = new LtGraphPanel { Dock = DockStyle.Fill, BackColor = Color.White, MinimumSize = new Size(200, 150) };
@@ -420,7 +436,7 @@ namespace Mambo
         {
             gridLtGr.EndEdit();
             int on = 0;
-            for (int i = 0; i < 4; i++)
+            for (int i = 0; i < LtGrLines && i < gridLtGr.Rows.Count; i++)
             {
                 ltGrAddr[i] = 0;
                 DataGridViewRow r = gridLtGr.Rows[i];
@@ -445,7 +461,7 @@ namespace Mambo
             {
                 var idx = new List<int>();
                 var sb = new StringBuilder("READMANY");
-                for (int i = 0; i < 4; i++) if (ltGrAddr[i] != 0) { idx.Add(i); sb.Append(' ').Append(ltGrAddr[i].ToString("X8")); }
+                for (int i = 0; i < LtGrLines; i++) if (ltGrAddr[i] != 0) { idx.Add(i); sb.Append(' ').Append(ltGrAddr[i].ToString("X8")); }
                 if (idx.Count == 0) { ltGrTimer.Stop(); return; }
                 string reply = (await SendCommandWithRetryAsync(sb.ToString(), 3000, null, 1) ?? "").Trim();
                 string[] p = reply.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
@@ -476,6 +492,36 @@ namespace Mambo
             finally { ltGrBusy = false; }
         }
 
+        private void LtGrExportCsv()
+        {
+            int n = ltGrData.Max(delegate (List<double> l) { return l.Count; });
+            if (n == 0) { lblLtGr.Text = "Nothing to export yet. Click Start first."; return; }
+            using (var d = new SaveFileDialog { Filter = "CSV file|*.csv", FileName = "ValueGraph_" + DateTime.Now.ToString("yyyyMMdd_HHmmss") + ".csv" })
+            {
+                if (d.ShowDialog(this) != DialogResult.OK) return;
+                var sb = new StringBuilder();
+                var cols = new List<int>();
+                for (int i = 0; i < LtGrLines; i++) if (ltGrData[i].Count > 0) cols.Add(i);
+                sb.Append("Point");
+                foreach (int i in cols) sb.Append(';').Append((LtCell(gridLtGr.Rows[i], "Name") + " " + LtCell(gridLtGr.Rows[i], "Addr")).Replace(';', ','));
+                sb.AppendLine();
+                for (int k = 0; k < n; k++)
+                {
+                    sb.Append(k + 1);
+                    foreach (int i in cols)
+                    {
+                        List<double> l = ltGrData[i];
+                        int idx = k - (n - l.Count);
+                        sb.Append(';');
+                        if (idx >= 0) sb.Append(l[idx].ToString("0.######", CultureInfo.InvariantCulture));
+                    }
+                    sb.AppendLine();
+                }
+                File.WriteAllText(d.FileName, sb.ToString());
+                lblLtGr.Text = "Saved " + n + " points to " + Path.GetFileName(d.FileName) + ".";
+            }
+        }
+
         private void LtGrPaint(object sender, PaintEventArgs e)
         {
             Graphics g = e.Graphics;
@@ -494,7 +540,7 @@ namespace Mambo
                 g.DrawString(gMin.ToString("0.###", CultureInfo.InvariantCulture), Font, Brushes.Gray, 2, box.Bottom - 8);
             }
             int keep = (int)numLtGrKeep.Value;
-            for (int s = 0; s < 4; s++)
+            for (int s = 0; s < LtGrLines; s++)
             {
                 List<double> l = ltGrData[s];
                 if (l.Count < 2) continue;

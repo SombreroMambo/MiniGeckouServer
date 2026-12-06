@@ -98,7 +98,7 @@ namespace Mambo
 
         public Form1()
         {
-            Text = "MIYABI v19.1";
+            Text = "MIYABI v19.2";
             StartPosition = FormStartPosition.CenterScreen;
             MinimumSize = new Size(1180, 820);
             Size = new Size(1240, 860);
@@ -190,7 +190,7 @@ namespace Mambo
             PictureBox logo = LoadTopLogo();
             if (logo != null) top.Controls.Add(logo);
             else top.Controls.Add(new Label { Text = "MIYABI", AutoSize = true, Font = new Font(Font, FontStyle.Bold), Padding = new Padding(0, 7, 4, 0) });
-            top.Controls.Add(new Label { Text = "v19.1", AutoSize = true, Font = new Font(Font, FontStyle.Bold), Padding = new Padding(0, 7, 8, 0) });
+            top.Controls.Add(new Label { Text = "v19.2", AutoSize = true, Font = new Font(Font, FontStyle.Bold), Padding = new Padding(0, 7, 8, 0) });
             lblTopTitleInfo = new Label { Text = "Title: Not detected", AutoSize = true, Padding = new Padding(0, 7, 18, 0) };
             Tip(lblTopTitleInfo, "The running game: name and title ID, read automatically when you connect (plugin v6.1), or through FTPiiU, or the name you set.");
             top.Controls.Add(lblTopTitleInfo);
@@ -211,6 +211,7 @@ namespace Mambo
             btnConnect.Click += async delegate { await RunSafeAsync(ToggleMemoryConnectionAsync); };
             Tip(btnConnect, "Tests the Mambo plugin connection. After connecting, click again to disconnect.");
             top.Controls.Add(btnConnect);
+            ReconnectSetup(top);
             AddButton(top, "Clear Log", 90, delegate { txtLog.Clear(); }, "Clears the log box.");
             btnThemeToggle = new Button { Text = "🌙", Width = 42 };
             btnThemeToggle.Click += delegate { ToggleTheme(); };
@@ -399,6 +400,8 @@ namespace Mambo
             AddButton(buttons, "Next Scan", 120, async delegate { await RunSafeAsync(SearchNextScanAsync); }, "Filters the current results with the chosen search type (Exact, Between, Decreased, ...).");
             AddButton(buttons, "Reset Scan", 120, ResetSearchSnapshot, "Clears the saved search snapshot and result table.");
             AddButton(buttons, "Stop Scan", 120, delegate { searchCancelRequested = true; }, "Requests the active scan to stop after the current chunk.");
+            AddButton(buttons, "Save Results...", 110, SearchSaveResults, "Saves the result list (address + value) to a file, so you can continue later, even after a restart.");
+            AddButton(buttons, "Load Results...", 110, SearchLoadResults, "Loads saved results. Then a Next Scan with 'Changed Value' compares the game now with the saved values - no new First Scan needed.");
             panel.Controls.Add(buttons, 0, 4);
             panel.SetColumnSpan(buttons, 6);
 

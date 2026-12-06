@@ -1,0 +1,25 @@
+MIYABI v19.2  (needs MiniGeckoUServer v0.8.0 for Live Screen; everything else works with v0.7.2)
+All new things below are NOT tested on the Wii U yet.
+
+Live Tools - new tabs:
+ * Group Finder: paste the lines of a cheat that works. Each round only one group is ON and ALL
+   other lines are put back to normal (the right way). Click YES / NO. If neither half works
+   alone, it tells you the lines are needed together. Undo answer + All normal buttons.
+ * BP Queue: a list of addresses; each gets a breakpoint for N seconds, one after another.
+   Result column shows what each caught.
+ * Compare: load or paste two lists (Struct Viewer copies like rain.txt / dry.txt) and see only
+   the differences. Struct lists are matched by offset. "B lines to clipboard" gives ADDRESS VALUE lines.
+ * Live Screen: small live picture of the TV or GamePad (experimental, plugin v0.8.0).
+
+Upgrades:
+ * Breakpoint: every result is saved with date/time when you Stop. "History..." button shows all
+   old results; double-click an instruction to open it in the Code tab; "Use address again".
+ * Struct Viewer: Snap A / Snap B + "A → B" column + "Only A/B differences" (no files needed).
+   The "Looks like" column is now colored (pointer blue, float green, number yellow, text purple,
+   code orange).
+ * Value Graph: 8 lines instead of 4, and Export CSV.
+ * Code tab: "Which Class?" button = which class a function belongs to.
+ * Search: Save Results... / Load Results... After loading, Next Scan "Changed Value" compares
+   with the saved values (no new First Scan).
+ * Auto-reconnect (tick box next to Connect): after a Wii U restart MIYABI connects again by itself.
+ * Cheats tab: unchanged.

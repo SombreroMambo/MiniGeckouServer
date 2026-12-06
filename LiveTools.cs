@@ -244,6 +244,10 @@ namespace Mambo
             tabs.TabPages.Add(LtBuildGraphPage());
             tabs.TabPages.Add(LtBuildBulkPage());
             tabs.TabPages.Add(LtBuildCavePage());
+            tabs.TabPages.Add(LtBuildGroupFinderPage());
+            tabs.TabPages.Add(LtBuildBpQueuePage());
+            tabs.TabPages.Add(LtBuildComparePage());
+            tabs.TabPages.Add(LtBuildScreenPage());
             LtAddBpMenu(gridLtView, delegate (int row, int col)
             {
                 string name = col >= 0 ? gridLtView.Columns[col].Name : "";
@@ -292,6 +296,7 @@ namespace Mambo
             AddButton(bar, "Show in Code Tab", 120, async delegate { await RunSafeAsync(LtBpShowInCodeAsync); }, "Opens the selected instruction in the Code tab (load the code area there first).");
             AddButton(bar, "NOP to Cheats", 100, async delegate { await RunSafeAsync(LtBpNopToCheatsAsync); }, "Makes a cheat that turns the selected instruction off (60000000), with the normal value filled in.");
             AddButton(bar, "Find Pointer", 90, LtBpFindPointer, "Shows which register + offset the game used, and opens the Pointers tab to find a fixed pointer to that object.");
+            AddButton(bar, "History...", 75, LtBpHistShow, "All earlier breakpoint results with date and time (saved when you click Stop Breakpoint).");
             AddButton(bar, "Check Plugin", 95, async delegate { await RunSafeAsync(LtBpCheckAsync); }, "Asks the plugin if breakpoints work (needs MiniGeckou v0.7.0).");
             lblLtBp = NewLabel("Off.");
             bar.Controls.Add(lblLtBp);
@@ -350,7 +355,10 @@ namespace Mambo
                 if (MessageBox.Show(this, "Execute breakpoint (new in plugin v0.7.2, still being tested): the plugin puts a 'trap' in the game's code for a moment.\r\nSave your game first, just in case.\r\n\r\nContinue?",
                     "Code breakpoint", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes) return;
             }
+            if (ltBpLastAddrText.Length > 0) LtBpHistSave("(not stopped, replaced)");
             string reply = await LtCmdAsync("BPSET " + addr.ToString("X8") + " " + type + (chkLtBpRearm.Checked ? "" : " NOREARM"));
+            ltBpLastAddrText = txtLtBpAddr.Text.Trim();
+            ltBpLastType = type;
             gridLtBp.Rows.Clear();
             ltBpRegs.Clear();
             lblLtBp.Text = "On at " + addr.ToString("X8") + " (" + cmbLtBpType.Text + "). Do the thing in the game now.";
@@ -371,7 +379,8 @@ namespace Mambo
             ltBpTimer.Stop();
             await LtCmdAsync("BPCLEAR");
             await LtBpPollAsync();
-            lblLtBp.Text = "Off. (" + gridLtBp.Rows.Count + " instructions found)";
+            lblLtBp.Text = "Off. (" + gridLtBp.Rows.Count + " instructions found, saved in History)";
+            LtBpHistSave("");
         }
 
         private async Task LtBpResetAsync()

@@ -41,6 +41,8 @@ namespace Mambo
                 "Select an 'if' line. The game will NEVER take that jump. Undo Patches puts it back.");
             AddButton(bar5, "Class Functions...", 130, async delegate { await RunSafeAsync(CodeClassFunctionsPromptAsync); },
                 "Type a class name (for example CCivilianState_Denunciator). Lists its functions in the Calls tab. Double-click one to open it.");
+            AddButton(bar5, "Which Class?", 100, async delegate { await RunSafeAsync(CodeWhichClassAsync); },
+                "Select a line of a function. Shows which class that function belongs to (from the game's function tables), so you know what it is for.");
             AddButton(bar5, "What is a code patch?", 155, CodeShowPatchHelp, "Easy explanation of code patches.");
             page.Controls.Add(bar5);
 

@@ -61,7 +61,7 @@ namespace Mambo
                 Log("Value Graph: added " + address.ToString("X8") + " as line " + (i + 1) + ". Click Start.");
                 return;
             }
-            Log("Value Graph: all 4 lines are in use. Untick one first.");
+            Log("Value Graph: all 8 lines are in use. Untick one first.");
         }
 
         // ================================================================== 9. Cave Helper
