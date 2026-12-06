@@ -1,0 +1,29 @@
+MIYABI v19.0  (needs MiniGeckoUServer v0.7.0 for working breakpoints)
+
+BREAKPOINTS FIXED
+- Why they never caught anything: on a normal Wii U the kernel's "set data breakpoint" call is an empty
+  stub. Plugin v0.7.0 puts its own small kernel function there (same idea as the wiiu-env gdbstub plugin).
+- Breakpoint tab:
+  * New type "Execute (code, test)": catches the moment the game RUNS a code address and shows all
+    registers (r3 = the object the function works on). Experimental - save first.
+  * Self-test result in the log ("breakpoints work" / "failed - update the plugin").
+  * Status shows how often the catcher ran (data / code).
+  * NOP to Cheats: the selected instruction becomes a cheat (60000000) with the normal value filled in.
+  * Find Pointer: shows "r31 + 1C" style info and opens the Pointers tab to find a fixed pointer.
+  * Check Plugin: plain-language check of the plugin and the breakpoint.
+- Right-click in Memory Viewer and Struct Viewer: "what WRITES this?", "what READS this?",
+  "draw this value", "copy address".
+
+NEW LIVE TOOLS PAGES
+- Struct Viewer: an object as one value per row, with a guess (POINTER, float, number, text, code...).
+  Double-click a pointer to jump into it, Back to return. Live mode, edit by double-click,
+  Add to Cheats (keeps pointer lines like [4919DF54]+CA8).
+- Value Graph: draws up to 4 values over time (float / whole number / first byte), own or shared scale.
+- Bulk Lines: makes ONE cheat that changes the same offsets in many objects (fixed pointer list or an
+  array), with an optional check value, normal values read automatically. This is how the police
+  "No Police At All" cheat was made - the example is filled in.
+- Cave Helper: builds a code cave (jump from game code to your lines and back) with preview,
+  disassembly, "is the cave empty" check, Find Free Space, and the undo lines.
+
+Changed files: Form1.cs, LiveTools.cs, Mambo.csproj. New files: LiveTools2.cs, LiveTools3.cs.
+Built and compile-checked on GitHub (Windows, .NET 8). Not tested on a Wii U yet.
