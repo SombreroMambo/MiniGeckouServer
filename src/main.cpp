@@ -1692,7 +1692,7 @@ static void StopServer() {
 INITIALIZE_PLUGIN() {
     OSInitMutex(&sFreezeMutex);
     // v0.7.1: the breakpoint syscalls are installed only when you set the first breakpoint
-    // (v0.7.1 did it here at boot and the console stayed on a black screen).
+    // (v0.7.0 did it here at boot and the console stayed on a black screen).
 }
 
 DEINITIALIZE_PLUGIN() {
