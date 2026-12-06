@@ -98,7 +98,7 @@ namespace Mambo
 
         public Form1()
         {
-            Text = "MIYABI v19.0";
+            Text = "MIYABI v19.1";
             StartPosition = FormStartPosition.CenterScreen;
             MinimumSize = new Size(1180, 820);
             Size = new Size(1240, 860);
@@ -190,7 +190,7 @@ namespace Mambo
             PictureBox logo = LoadTopLogo();
             if (logo != null) top.Controls.Add(logo);
             else top.Controls.Add(new Label { Text = "MIYABI", AutoSize = true, Font = new Font(Font, FontStyle.Bold), Padding = new Padding(0, 7, 4, 0) });
-            top.Controls.Add(new Label { Text = "v19.0", AutoSize = true, Font = new Font(Font, FontStyle.Bold), Padding = new Padding(0, 7, 8, 0) });
+            top.Controls.Add(new Label { Text = "v19.1", AutoSize = true, Font = new Font(Font, FontStyle.Bold), Padding = new Padding(0, 7, 8, 0) });
             lblTopTitleInfo = new Label { Text = "Title: Not detected", AutoSize = true, Padding = new Padding(0, 7, 18, 0) };
             Tip(lblTopTitleInfo, "The running game: name and title ID, read automatically when you connect (plugin v6.1), or through FTPiiU, or the name you set.");
             top.Controls.Add(lblTopTitleInfo);
@@ -1394,9 +1394,19 @@ namespace Mambo
             searchResults.Add(new SearchResultItem { Address = address, Value = value, OldValue = oldValue, HasOldValue = hasOld });
         }
 
+        private const int SearchGridMaxRows = 200000;
+
         private void RefreshSearchResultsGridCount()
         {
-            if (gridSearchResults != null) { gridSearchResults.RowCount = searchResults.Count; gridSearchResults.Invalidate(); }
+            if (gridSearchResults == null) return;
+            // v19.1: lowering RowCount from hundreds of thousands removes rows one by one and froze MIYABI
+            // for minutes. Clearing first is instant. The list also shows at most 200,000 rows.
+            int want = Math.Min(searchResults.Count, SearchGridMaxRows);
+            if (want < gridSearchResults.RowCount) gridSearchResults.RowCount = 0;
+            gridSearchResults.RowCount = want;
+            gridSearchResults.Invalidate();
+            if (searchResults.Count > SearchGridMaxRows)
+                Log("Showing the first " + SearchGridMaxRows.ToString("N0", CultureInfo.InvariantCulture) + " of " + searchResults.Count.ToString("N0", CultureInfo.InvariantCulture) + " results in the list (all of them are still used by Next Scan).");
         }
 
         private void GridSearchResults_CellValueNeeded(object sender, DataGridViewCellValueEventArgs e)

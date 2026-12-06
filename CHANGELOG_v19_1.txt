@@ -1,0 +1,16 @@
+MIYABI v19.1 (needs MiniGeckoUServer v0.7.2 for Execute breakpoints)
+
+Fixes
+- Breakpoints: the hit list no longer stops updating after one failed poll (e.g. right after a big
+  search). It retries up to 20 times (~10 s) and says so in the status line.
+- Check Plugin: correct text when the kernel function isn't installed yet (it's installed at the first
+  Set Breakpoint, that's normal). If a breakpoint is on but the hit list wasn't updating, it starts again.
+- Execute breakpoints: only allowed with plugin v0.7.2+ (the old one crashed the console). v0.7.2 uses
+  a trap instruction instead of the CPU's IABR.
+- Code tab: "Show in Code Tab", Show and Whole Function load the 4 MB around the address by themselves
+  when it's outside the loaded code area.
+- Struct Viewer: round floats (3F800000 = 1.0, 42100000 = 36.0, 42C80000 = 100...) are no longer shown
+  as POINTER, so double-click edits them. Ctrl+double-click still follows a value as a pointer.
+- Search: going from a huge result list (hundreds of thousands) to a small one froze MIYABI ("not
+  responding"). The list is now cleared first (instant) and shows at most 200,000 rows (Next Scan still
+  uses all results).

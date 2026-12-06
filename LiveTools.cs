@@ -265,6 +265,7 @@ namespace Mambo
         private Label lblLtBp;
         private System.Windows.Forms.Timer ltBpTimer;
         private bool ltBpBusy;
+        private int ltBpPollFails;
         private readonly Dictionary<string, uint[]> ltBpRegs = new Dictionary<string, uint[]>();
         private readonly Dictionary<uint, string> ltBpDis = new Dictionary<uint, string>();
 
@@ -337,7 +338,16 @@ namespace Mambo
             if (type == "X")
             {
                 if (addr >= 0x10000000) throw new FormatException("Execute needs a CODE address (02000000-0FFFFFFF), like an instruction from the Code tab.");
-                if (MessageBox.Show(this, "Execute breakpoints are experimental: if the Wii U doesn't pass the hit on, the game can freeze.\r\nSave your game first.\r\n\r\nContinue?",
+                string ver = "";
+                try { ver = (await SendCommandWithRetryAsync("VERSION", 3000, null, 1) ?? "").Trim(); } catch { }
+                if (!LtPluginAtLeast(ver, 0, 7, 2))
+                {
+                    MessageBox.Show(this, "Execute breakpoints need MiniGeckoUServer v0.7.2 or newer.\r\nThe older plugin (" + (ver.Length > 0 ? ver : "unknown") + ") crashes the console with Execute.\r\n\r\n" +
+                        "Put the new MiniGeckoUServer.wps in sd:/wiiu/environments/aroma/plugins/ and restart the Wii U.",
+                        "Code breakpoint", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    return;
+                }
+                if (MessageBox.Show(this, "Execute breakpoint (new in plugin v0.7.2, still being tested): the plugin puts a 'trap' in the game's code for a moment.\r\nSave your game first, just in case.\r\n\r\nContinue?",
                     "Code breakpoint", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes) return;
             }
             string reply = await LtCmdAsync("BPSET " + addr.ToString("X8") + " " + type + (chkLtBpRearm.Checked ? "" : " NOREARM"));
@@ -352,6 +362,7 @@ namespace Mambo
                 Log("Breakpoint: self-test FAILED - the catcher did not run. Plugin older than v0.7.0? (Check Plugin button)");
                 lblLtBp.Text = "Self-test failed: breakpoints won't catch anything. Install MiniGeckou v0.7.0 and click Check Plugin.";
             }
+            ltBpPollFails = 0;
             ltBpTimer.Start();
         }
 
@@ -433,10 +444,20 @@ namespace Mambo
             }
             catch (Exception ex)
             {
-                ltBpTimer.Stop();
-                lblLtBp.Text = "Stopped: " + ex.Message;
+                // v19.1: don't give up after one failed poll (the Wii U can be busy for a moment,
+                // e.g. right after a big search). Only stop after 20 failures in a row (~10 s).
+                ltBpPollFails++;
+                if (ltBpPollFails >= 20)
+                {
+                    ltBpTimer.Stop();
+                    lblLtBp.Text = "Stopped: " + ex.Message + "  (click Set Breakpoint again)";
+                    Log("Breakpoint: hit polling stopped after 20 failed tries: " + ex.Message);
+                }
+                else lblLtBp.Text = "Wii U didn't answer (" + ltBpPollFails + "/20), trying again...";
+                return;
             }
             finally { ltBpBusy = false; }
+            ltBpPollFails = 0;
         }
 
         private void LtBpShowRegs()

@@ -575,13 +575,28 @@ namespace Mambo
             return p;
         }
 
+        // v19.1: if the address is outside the loaded code area, load 4 MB around it first.
+        private async Task CodeEnsureLoadedAsync(uint at)
+        {
+            if (codeData != null && CodeWordAt(at).HasValue) return;
+            if (at < 0x02000000 || at >= 0x10000000) throw new InvalidOperationException(at.ToString("X8") + " is not a code address.");
+            uint start = (at & ~0xFFFFFu);
+            start = start >= 0x02100000 ? start - 0x100000 : 0x02000000;
+            uint end = Math.Min(start + 0x400000u, 0x10000000u);
+            txtCodeStart.Text = start.ToString("X8");
+            txtCodeEnd.Text = end.ToString("X8");
+            Log("Code: " + at.ToString("X8") + " was outside the loaded code area. Loading " + start.ToString("X8") + "-" + end.ToString("X8") + " first...");
+            await CodeLoadAsync(false);
+            if (codeData == null || !CodeWordAt(at).HasValue) throw new InvalidOperationException("Could not load the code around " + at.ToString("X8") + ".");
+        }
+
         private async Task CodeShowAsync(bool wholeFunction)
         {
-            CodeRequireLoaded();
             string t = CleanHex((txtCodeAt.Text ?? "").Trim());
             if (!IsEightHex(t)) throw new FormatException("Code address must be 8 hex digits, e.g. 0E338380.");
             uint at = ParseHexUInt(t) & ~3u;
-            if (!CodeWordAt(at).HasValue) throw new InvalidOperationException(at.ToString("X8") + " is outside the loaded code area.");
+            await CodeEnsureLoadedAsync(at);
+            CodeRequireLoaded();
 
             uint from = at, to;
             if (wholeFunction)

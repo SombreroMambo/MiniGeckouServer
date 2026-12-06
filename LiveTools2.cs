@@ -92,7 +92,7 @@ namespace Mambo
             catch
             {
                 MessageBox.Show(this, "The plugin on the Wii U is too old for working breakpoints (" + (ver.Length > 0 ? ver : "unknown version") + ").\r\n\r\n" +
-                    "Install MiniGeckoUServer v0.7.0 or newer: put MiniGeckoUServer.wps in sd:/wiiu/environments/aroma/plugins/ (only one copy), restart the Wii U.",
+                    "Install MiniGeckoUServer v0.7.2 or newer: put MiniGeckoUServer.wps in sd:/wiiu/environments/aroma/plugins/ (only one copy), restart the Wii U.",
                     "Breakpoint check", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 return;
             }
@@ -101,12 +101,26 @@ namespace Mambo
             Func<string, string> get = delegate (string key) { int i = Array.IndexOf(p, key); return i >= 0 && i + 1 < p.Length ? p[i + 1] : "?"; };
             var sb = new StringBuilder();
             sb.AppendLine("Plugin: " + ver);
-            sb.AppendLine(get("PATCHED") == "1" ? "✔ The breakpoint kernel function is installed." : "✘ The breakpoint kernel function is NOT installed (restart the Wii U with the v0.7.0 plugin).");
+            sb.AppendLine(get("PATCHED") == "1" ? "✔ The breakpoint kernel function is installed." : "• The breakpoint kernel function is not installed yet. That's normal: the plugin installs it the first time you click Set Breakpoint.");
             sb.AppendLine("Breakpoint: " + (get("BP") == "00000000" ? "off" : get("BP") + " (" + get("MODE") + ")" + (get("ARMED") == "1" ? ", waiting" : ", just hit")));
             sb.AppendLine("Catcher ran: " + get("DSI") + "x (data), " + get("BRK") + "x (code).  Hits: " + get("TOTAL"));
             sb.AppendLine();
             sb.AppendLine("Tip: test with something that changes all the time (a timer, the clock) as Write.");
+            if (!LtPluginAtLeast(ver, 0, 7, 2)) sb.AppendLine("Note: Execute breakpoints need plugin v0.7.2 or newer (older ones crash the console with Execute).");
+            // v19.1: if a breakpoint is on but MIYABI stopped asking for hits (e.g. after a freeze), start asking again.
+            if (get("BP") != "00000000" && get("BP") != "?" && !ltBpTimer.Enabled) { ltBpPollFails = 0; ltBpTimer.Start(); sb.AppendLine("(Hit list was not updating; it is updating again now.)"); }
             MessageBox.Show(this, sb.ToString(), "Breakpoint check", MessageBoxButtons.OK, MessageBoxIcon.Information);
+        }
+
+        // "OK MINIGECKOU 7 v0.7.2" -> true if >= major.minor.patch
+        private static bool LtPluginAtLeast(string ver, int ma, int mi, int pa)
+        {
+            var m = System.Text.RegularExpressions.Regex.Match(ver ?? "", @"v(\d+)\.(\d+)\.(\d+)");
+            if (!m.Success) return false;
+            int a = int.Parse(m.Groups[1].Value), b = int.Parse(m.Groups[2].Value), c = int.Parse(m.Groups[3].Value);
+            if (a != ma) return a > ma;
+            if (b != mi) return b > mi;
+            return c >= pa;
         }
 
         // ================================================================== 6. Struct Viewer
@@ -151,7 +165,7 @@ namespace Mambo
                 AutoSize = true,
                 Padding = new Padding(8, 0, 8, 4),
                 Text = "Shows an object one value per row, with a guess of what each value is. Double-click a POINTER row to jump into that object (◀ Back returns). " +
-                       "Double-click any other row to change it. Good for settings objects: find a value you know (like 50.0 or 200.0), then try the ones around it."
+                       "Double-click any other row to change it (Ctrl+double-click follows it as a pointer anyway). Good for settings objects: find a value you know (like 50.0 or 200.0), then try the ones around it."
             };
 
             gridLtSt = NewGrid();
@@ -213,12 +227,21 @@ namespace Mambo
         }
 
         // What does this word look like?
+        private static bool LtLooksRoundFloat(uint w)
+        {
+            if ((w & 0xFFF) != 0) return false;
+            float a = Math.Abs(LtF(w));
+            return !float.IsNaN(a) && !float.IsInfinity(a) && a >= 0.0001f && a < 10000000f;
+        }
+
         private static string LtGuessKind(uint w, out string value)
         {
             float f = LtF(w);
             float a = Math.Abs(f);
             if (w == 0) { value = "0"; return "zero"; }
-            if ((w & 3) == 0 && w >= 0x10000000 && w < 0x50000000) { value = "→ " + w.ToString("X8") + "   (double-click to follow)"; return "POINTER"; }
+            // v19.1: round floats like 3F800000 (1.0), 42100000 (36.0), 42C80000 (100) also fall in the
+            // pointer range. A real pointer almost never has its last 12 bits all zero, a round float does.
+            if ((w & 3) == 0 && w >= 0x10000000 && w < 0x50000000 && !LtLooksRoundFloat(w)) { value = "→ " + w.ToString("X8") + "   (double-click to follow)"; return "POINTER"; }
             if ((w & 3) == 0 && w >= 0x02000000 && w < 0x10000000) { value = "code " + w.ToString("X8"); return "code address"; }
             if (w <= 0xFFFF) { value = w.ToString(CultureInfo.InvariantCulture); return "number"; }
             if (w >= 0xFFFF0000) { value = unchecked((int)w).ToString(CultureInfo.InvariantCulture); return "number (-)"; }
@@ -261,7 +284,8 @@ namespace Mambo
             uint w = LtWordAt(ltStBytes, rowIndex * 4);
             uint addr = ltStStart + (uint)(rowIndex * 4);
             string val;
-            if (LtGuessKind(w, out val) == "POINTER")
+            bool forceFollow = (Control.ModifierKeys & Keys.Control) != 0 && (w & 3) == 0 && w >= 0x10000000 && w < 0x50000000;
+            if (LtGuessKind(w, out val) == "POINTER" || forceFollow)
             {
                 ltStBack.Push(ltStStart);
                 txtLtStAddr.Text = w.ToString("X8");
