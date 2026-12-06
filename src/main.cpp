@@ -55,7 +55,8 @@
 //   (syscall 0x4B) is an empty stub, so the CPU breakpoint was never switched on. The plugin now puts
 //   its own small kernel function in that slot (and in 0x4C for code breakpoints) while it is loaded.
 //   (Same idea as the wiiu-env gdbstub plugin.)
-//   BPSET A X [NOREARM]                    -> EXPERIMENTAL code breakpoint (IABR): catches the moment
+//   v0.7.2: code breakpoint (X) now uses a trap instruction + PROGRAM exception (IABR crashed).
+//   BPSET A X [NOREARM]                    -> code breakpoint (trap): catches the moment
 //                                             the game RUNS the instruction at code address A (registers!)
 //   BPINFO                                 -> OK BPINFO PATCHED p DSI d BRK b ARMED a BP A MODE m
 
@@ -96,7 +97,7 @@
 
 WUPS_PLUGIN_NAME("MiniGeckou Server");
 WUPS_PLUGIN_DESCRIPTION("MiniGeckou memory server for MIYABI (port 7333) - v6, breakpoints, copy, buttons");
-WUPS_PLUGIN_VERSION("v0.7.1");
+WUPS_PLUGIN_VERSION("v0.7.2");
 WUPS_PLUGIN_AUTHOR("MiniGeckou");
 WUPS_PLUGIN_LICENSE("MIT");
 
@@ -522,7 +523,7 @@ static void __attribute__((noinline)) ScSetDABR(uint32_t value, int32_t allCores
                  : "r"(value), "r"(allCores)
                  : "0", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "ctr", "cr0", "xer", "memory");
 }
-static void __attribute__((noinline)) ScSetIABR(uint32_t value, int32_t allCores) {
+static void __attribute__((noinline, unused)) ScSetIABR(uint32_t value, int32_t allCores) {
     asm volatile("mr 3, %0\n"
                  "mr 4, %1\n"
                  "li 0, 0x4C00\n"
@@ -551,7 +552,7 @@ static uint32_t DabrValue(uint32_t addr, bool rd, bool wr) {
     return (addr & ~7u) | 4u | (rd ? 1u : 0u) | (wr ? 2u : 0u);
 }
 // IABR value: address | 2 (translation on) | 1 (enabled). 0 = off.
-static uint32_t IabrValue(uint32_t addr) { return addr ? ((addr & ~3u) | 3u) : 0; }
+static __attribute__((unused)) uint32_t IabrValue(uint32_t addr) { return addr ? ((addr & ~3u) | 3u) : 0; }
 
 static OSExceptionCallbackFn sPrevDsi = nullptr, sPrevBrk = nullptr;
 static bool sDsiInstalled = false, sBrkInstalled = false;
@@ -600,11 +601,64 @@ static BOOL DsiCallback(OSContext *ctx) {
     return FALSE;              // not ours: the normal crash handling happens
 }
 
-static BOOL BrkCallback(OSContext *ctx) {
+// v0.7.2: code breakpoints use a TRAP instruction (like gdbstub's software breakpoints) instead of
+// the CPU's IABR (IABR crashed the console: the kernel does not hand that exception to us).
+// Arm = put "trap" (7FE00008) at the address. When the game runs it, a PROGRAM exception comes to us:
+// we put the original instruction back, note the hit and let the game run that instruction.
+// 50 ms later the trap goes back in (re-arm), like the data breakpoints.
+// The two 4-byte sources (original word, trap word) are prepared in normal Wii U memory beforehand,
+// so inside the exception we only do one kernel copy (no memory allocation there).
+static constexpr uint32_t TRAP_WORD = 0x7FE00008;
+static uint32_t sSwAddr = 0, sSwOrig = 0, sSwDstPhys = 0, sSwOrigPhys = 0, sSwTrapPhys = 0;
+static uint8_t *sSwBuf = nullptr;
+static volatile bool sSwTrapIn = false;
+
+static void SwPut(uint32_t srcPhys) {
+    SyscallKernelCopy(sSwDstPhys, srcPhys, 4);
+    DCFlushRange((void *) sSwAddr, 4);
+    ICInvalidateRange((void *) sSwAddr, 4);
+}
+
+static void SwRemove() {
+    if (sSwTrapIn && sSwAddr) SwPut(sSwOrigPhys);
+    sSwTrapIn = false;
+}
+
+// Prepares a code breakpoint at addr. Returns an error text, or nullptr when OK.
+static const char *SwPrepare(uint32_t addr) {
+    SwRemove();
+    if (!PhysToEffective()) return "no physical->effective function";
+    if (!sSwBuf) sSwBuf = (uint8_t *) OSAllocFromSystem(0x80, 0x40);
+    if (!sSwBuf) return "OSAllocFromSystem failed";
+    uint32_t cur = *(volatile uint32_t *) addr;
+    if (cur == TRAP_WORD) return "there is already a trap at that address";
+    uint32_t *w = (uint32_t *) sSwBuf;
+    w[0]  = 0x4D474B42 ^ addr;  // check pattern
+    w[8]  = cur;                // +0x20 original
+    w[16] = TRAP_WORD;          // +0x40 trap
+    DCFlushRange(sSwBuf, 0x80);
+    uint32_t bufPhys = OSEffectiveToPhysical((uint32_t) sSwBuf);
+    uint32_t seen = 0;
+    if (!bufPhys || !ReadPhys32(bufPhys, seen) || seen != w[0]) return "source check failed";
+    uint32_t dst = OSEffectiveToPhysical(addr);
+    uint32_t via = 0;
+    if (!dst) return "no physical address for that code";
+    if (ReadPhys32(dst, via) && via != cur) return "destination check failed";
+    sSwAddr = addr; sSwOrig = cur; sSwDstPhys = dst;
+    sSwOrigPhys = bufPhys + 0x20; sSwTrapPhys = bufPhys + 0x40;
+    return nullptr;
+}
+
+static BOOL PrgCallback(OSContext *ctx) {
     sBrkCalls = sBrkCalls + 1;
-    if (sBpAddr && sBpExec) {
-        ScSetIABR(0, FALSE);
-        RecordHit(ctx);
+    if (sBpExec && sSwAddr && ctx->srr0 == sSwAddr) {
+        if (sSwTrapIn) {
+            SwPut(sSwOrigPhys);   // original back: the game runs it when we return
+            sSwTrapIn = false;
+            RecordHit(ctx);
+        } else {
+            ICInvalidateRange((void *) sSwAddr, 4);  // another core still had the trap cached
+        }
         return TRUE;
     }
     if (sPrevBrk) return sPrevBrk(ctx);
@@ -616,8 +670,8 @@ static void AttachCatchers() {
     if (prev != DsiCallback && prev != nullptr) sPrevDsi = prev;
     sDsiInstalled = true;
     if (sBpExec) {
-        prev = OSSetExceptionCallbackEx(OS_EXCEPTION_MODE_GLOBAL_ALL_CORES, OS_EXCEPTION_TYPE_BREAKPOINT, BrkCallback);
-        if (prev != BrkCallback && prev != nullptr) sPrevBrk = prev;
+        prev = OSSetExceptionCallbackEx(OS_EXCEPTION_MODE_GLOBAL_ALL_CORES, OS_EXCEPTION_TYPE_PROGRAM, PrgCallback);
+        if (prev != PrgCallback && prev != nullptr) sPrevBrk = prev;
         sBrkInstalled = true;
     }
 }
@@ -625,20 +679,20 @@ static void AttachCatchers() {
 static bool BpArm() {
     if (!sSyscallsPatched || !sBpAddr) return false;
     AttachCatchers();   // again each time (another plugin or the game may have replaced it)
-    if (sBpExec) ScSetIABR(IabrValue(sBpAddr), TRUE);
-    else ScSetDABR(DabrValue(sBpAddr, sBpRead, sBpWrite), TRUE);
+    if (sBpExec) {
+        if (!sSwAddr) return false;
+        if (!sSwTrapIn) { SwPut(sSwTrapPhys); sSwTrapIn = true; }
+    } else ScSetDABR(DabrValue(sBpAddr, sBpRead, sBpWrite), TRUE);
     sDabrResult = 1;
     sBpArmed = true;
     return true;
 }
 
 static void BpOff() {
+    SwRemove();          // code breakpoint: original instruction back first
     sBpAddr = 0;
     sBpArmed = false;
-    if (sSyscallsPatched) {
-        ScSetDABR(0, TRUE);
-        ScSetIABR(0, TRUE);
-    }
+    if (sSyscallsPatched) ScSetDABR(0, TRUE);
 }
 
 static bool BpInstall() {
@@ -654,7 +708,7 @@ static void BpUninstall() {
         sPrevDsi      = nullptr;
     }
     if (sBrkInstalled) {
-        OSSetExceptionCallbackEx(OS_EXCEPTION_MODE_GLOBAL_ALL_CORES, OS_EXCEPTION_TYPE_BREAKPOINT, sPrevBrk);
+        OSSetExceptionCallbackEx(OS_EXCEPTION_MODE_GLOBAL_ALL_CORES, OS_EXCEPTION_TYPE_PROGRAM, sPrevBrk);
         sBrkInstalled = false;
         sPrevBrk      = nullptr;
     }
@@ -1424,6 +1478,11 @@ static void CmdBpSet(int fd, const std::vector<std::string> &a) {
     } else if (IsCodeAddress(addr) || !RangeValid(addr, 4)) { SendStr(fd, "ERR BAD_ADDRESS (use a data address, not code)\n"); return; }
     if (!BpInstall()) { SendStr(fd, "ERR NO_DABR (could not install the kernel function)\n"); return; }
     BpOff();
+    sSwAddr = 0;
+    if (exec) {
+        const char *err = SwPrepare(addr);
+        if (err) { SendF(fd, "ERR CODE_BP %s\n", err); return; }
+    }
     sHitCount = 0;
     sBpTotal  = 0;
     sBpExec   = exec;
@@ -1559,7 +1618,7 @@ static bool HandleCommand(int fd, const std::string &line) {
     for (auto &ch : cmd) ch = (char) toupper((unsigned char) ch);
 
     if (cmd == "PING") SendStr(fd, "OK MINIGECKOU 7\n");
-    else if (cmd == "VERSION") SendStr(fd, "OK MINIGECKOU 7 v0.7.1\n");
+    else if (cmd == "VERSION") SendStr(fd, "OK MINIGECKOU 7 v0.7.2\n");
     else if (cmd == "HELP") CmdHelp(fd);
     else if (cmd == "QUIT") { SendStr(fd, "OK BYE\n"); return false; }
     else if (cmd == "READ32") CmdRead(fd, a, 32);

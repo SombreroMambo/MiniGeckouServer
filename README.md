@@ -4,7 +4,7 @@ v7.0 makes breakpoints really work. On a normal Wii U the kernel's "set data bre
 empty stub, so before v7 the CPU breakpoint was never switched on (MIYABI showed "catcher ran 0x").
 The plugin now installs its own small kernel function for it while it is loaded (same idea as the
 wiiu-env gdbstub plugin), and restores the original when it is unloaded.
-Also new: experimental code breakpoints (BPSET A X) and BPINFO.
+Also new: code breakpoints (BPSET A X) and BPINFO. v0.7.2: code breakpoints use a trap instruction instead of the CPU IABR (IABR crashed the console).
 
 
 v6.1 adds TITLEINFO (game name + product code, used by MIYABI v18.2).
