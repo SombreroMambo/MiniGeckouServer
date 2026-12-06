@@ -1,0 +1,40 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <StartupObject>Mambo.Program</StartupObject>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <Nullable>disable</Nullable>
+    <Version>18.11.0</Version>
+    <AssemblyName>MIYABI</AssemblyName>
+    <Product>MIYABI</Product>
+    <Title>MIYABI</Title>
+    <AssemblyVersion>17.0.0.0</AssemblyVersion>
+    <FileVersion>17.0.0.0</FileVersion>
+  </PropertyGroup>
+
+  <PropertyGroup Condition="Exists('MIYABI.ico')">
+    <ApplicationIcon>MIYABI.ico</ApplicationIcon>
+  </PropertyGroup>
+
+  <ItemGroup Condition="Exists('mamboicon.png')">
+    <Content Include="mamboicon.png">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+  </ItemGroup>
+
+  <ItemGroup>
+    <Content Include="MIYABI.ico" Condition="Exists('MIYABI.ico')"><CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory></Content>
+    <Content Include="MIYABI.png" Condition="Exists('MIYABI.png')"><CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory></Content>
+    <Content Include="MIYABI_logo.png" Condition="Exists('MIYABI_logo.png')"><CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory></Content>
+  </ItemGroup>
+
+  <ItemGroup Condition="Exists('Mambo.ico')">
+    <Content Include="Mambo.ico">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+  </ItemGroup>
+
+</Project>

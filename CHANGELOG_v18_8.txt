@@ -1,0 +1,5 @@
+MIYABI v18.8
+- Live Tools > Button Activators: new "Turbo..." and "Turbo Off" buttons.
+  The plugin presses a button over and over for you (example: spam-throw grenades or IEDs).
+  You pick the button, an on/off combo for the GamePad, and the speed (1 = fastest, 4 = normal).
+- Needs plugin MiniGeckoUServer v6.8 on the SD card.

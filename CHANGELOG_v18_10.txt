@@ -1,0 +1,21 @@
+MIYABI v18.10 - cheat folders
+
+Cheats tab
+- Folders on the left: "All cheats", your folders, "(No folder)". Click one to see only its cheats.
+  The numbers show how many cheats are inside.
+- New Folder / Rename / Delete buttons above the folder list.
+  Delete keeps the cheats (they go to "(No folder)").
+- Move cheats: drag them (by the name) onto a folder, or use "Move to Folder..." at the top,
+  or right-click a cheat > Move to Folder. Works with several selected cheats at once.
+- New Cheat goes into the folder you have open.
+- Up / Down move a cheat between the cheats you can see in the open folder.
+- Right-click menu on cheats: Edit, Move to Folder, Duplicate, Remove.
+- Folders use the old Group field, so existing groups show up as folders right away.
+  Empty folders are kept in CheatFolders.json.
+
+Edit window
+- "Group" is now "Folder": pick a folder from the list or type a new name.
+- Note box is bigger (several lines, scrolls). The window is a bit bigger too.
+
+Other
+- The version label next to the logo said v18.7, it now shows the real version.

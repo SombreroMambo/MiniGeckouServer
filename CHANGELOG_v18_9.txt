@@ -1,0 +1,21 @@
+MIYABI v18.9 - cleaner layout
+
+Read / Write tab
+- Read, Write and Restore Original now sit right behind the Original value box.
+- Float + and Float - buttons are on two lines (6 each) under the Address box.
+- Converter boxes (Hex, Float, Dec, ASCII) are close together now.
+
+Cheats tab
+- The list only shows On + Name. Hover a cheat to see its group, line count, Keep/Once and note.
+- Double-click a cheat (or select it and press Enter, or click Edit...) to open its edit window:
+  Name, Group, Mode (Keep/Once), Note, Lines (ON), Normal (OFF), Save, Read normal values now,
+  Write ON once, Write OFF once, Close. Save closes the window. Esc closes without saving.
+- New Cheat opens the edit window right away.
+- The edit panel on the right side is gone.
+
+My Codes tab removed
+- Cheats does the same job. Your old My Codes are moved into Cheats automatically the first time
+  you start v18.9 (MyCodes.json stays as a backup; a file MyCodes_moved_to_Cheats.txt marks it as done).
+- "Add to My Codes" buttons/menus (Search, lists, Pointers) are now "Add to Cheats".
+  A pointer without a value becomes a cheat with a // line: type the value and remove the //.
+- Settings: "Show the My Codes tab" and "Start My Codes automatically" are removed.

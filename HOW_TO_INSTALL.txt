@@ -1,0 +1,10 @@
+This replaces the Round 1 update too (you don't need to install that one first).
+
+Copy all 11 .cs files into your Mambo_v17_Source folder and click Replace when Windows asks:
+  Replace: Form1.cs, AddressTester.cs, CodeTab.cs, PpcDisasm.cs
+  New (or replace if you already copied Round 1): TesterSafety.cs, TesterQueue.cs
+  New: TesterLive.cs, CodeTabExtras.cs, FinderTab.cs, MyCodes.cs, Comfort.cs
+Then run Restore_and_Build.bat and open bin\Debug\net8.0-windows\Mambo.exe.
+
+If the build shows red errors: copy all the red lines (or screenshot them) and send them.
+It's normal to get some errors the first time with this much new code.

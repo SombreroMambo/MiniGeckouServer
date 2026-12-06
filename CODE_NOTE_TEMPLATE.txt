@@ -1,0 +1,8 @@
+CODE NAME:
+ADDRESS / POINTER:
+TYPE: (float / 32-bit / instruction)
+ORIGINAL VALUE:
+NEW VALUE:
+WHAT HAPPENS:
+PROBLEMS / CRASHES:
+TESTED: (yes / no, in-game)

@@ -1,0 +1,8 @@
+MIYABI v18.11
+- Cheats with many pointer lines are much faster.
+  * Simple pointers like [48CBC1FC]+1C are now read all together in one go (before: one read per line).
+  * The normal values (for turning a cheat OFF) are read all together too (before: one read per line).
+  * Example: "No Police At All" (657 lines) needed about 2000 messages to the Wii U, now about 660 (the writes) + a few reads.
+- Version 18.11.
+Changed files: CheatsTab.cs, Form1.cs, Mambo.csproj (+ this changelog).
+Not compiled here: build with Restore_and_Build.bat as usual.
