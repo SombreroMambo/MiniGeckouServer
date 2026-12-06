@@ -23,9 +23,9 @@ CFLAGS	:=	-g -Wall -O2 -ffunction-sections $(MACHDEP)
 CFLAGS	+=	$(INCLUDE) -D__WIIU__ -D__WUT__ -D__WUPS__
 CXXFLAGS	:=	$(CFLAGS) -std=c++20
 ASFLAGS	:=	-g $(ARCH)
-LDFLAGS	=	-g $(ARCH) $(RPXSPECS) -Wl,-Map,$(notdir $*.map) -T$(WUMS_ROOT)/share/libkernel.ld $(WUPSSPECS)
+LDFLAGS	=	-g $(ARCH) $(RPXSPECS) -Wl,-Map,$(notdir $*.map) -T$(WUMS_ROOT)/share/libkernel.ld -T$(WUMS_ROOT)/share/libmappedmemory.ld $(WUPSSPECS)
 
-LIBS	:=	-lwups -lkernel -lwut
+LIBS	:=	-lwups -lkernel -lmappedmemory -lwut
 LIBDIRS	:=	$(PORTLIBS) $(WUPS_ROOT) $(WUMS_ROOT) $(WUT_ROOT)
 
 ifneq ($(BUILD),$(notdir $(CURDIR)))

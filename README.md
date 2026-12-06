@@ -5,6 +5,7 @@ empty stub, so before v7 the CPU breakpoint was never switched on (MIYABI showed
 The plugin now installs its own small kernel function for it while it is loaded (same idea as the
 wiiu-env gdbstub plugin), and restores the original when it is unloaded.
 Also new: code breakpoints (BPSET A X) and BPINFO. v0.7.2: code breakpoints use a trap instruction instead of the CPU IABR (IABR crashed the console).
+v0.8.0: SCREEN command = small live picture of the TV/GamePad for MIYABI's Live Screen tab (uses the MemoryMapping module like ScreenshotWUPS).
 
 
 v6.1 adds TITLEINFO (game name + product code, used by MIYABI v18.2).
