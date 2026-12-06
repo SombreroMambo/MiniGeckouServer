@@ -49,6 +49,8 @@
 //   BPRESET (clear the hit list) / BPCLEAR (breakpoint off)
 // New in v7 (MIYABI v19):
 //   PING                                   -> OK MINIGECKOU 7
+//   v0.7.1: links Aroma's kernel functions the proper way (libkernel.ld), installs the breakpoint
+//           syscalls only at the first BPSET (v0.7.0 = black screen at boot).
 //   Breakpoints really work now: on a normal (retail) Wii U the kernel's "set data breakpoint" call
 //   (syscall 0x4B) is an empty stub, so the CPU breakpoint was never switched on. The plugin now puts
 //   its own small kernel function in that slot (and in 0x4C for code breakpoints) while it is loaded.
@@ -94,7 +96,7 @@
 
 WUPS_PLUGIN_NAME("MiniGeckou Server");
 WUPS_PLUGIN_DESCRIPTION("MiniGeckou memory server for MIYABI (port 7333) - v6, breakpoints, copy, buttons");
-WUPS_PLUGIN_VERSION("v0.7.0");
+WUPS_PLUGIN_VERSION("v0.7.1");
 WUPS_PLUGIN_AUTHOR("MiniGeckou");
 WUPS_PLUGIN_LICENSE("MIT");
 
@@ -1557,7 +1559,7 @@ static bool HandleCommand(int fd, const std::string &line) {
     for (auto &ch : cmd) ch = (char) toupper((unsigned char) ch);
 
     if (cmd == "PING") SendStr(fd, "OK MINIGECKOU 7\n");
-    else if (cmd == "VERSION") SendStr(fd, "OK MINIGECKOU 7 v0.7.0\n");
+    else if (cmd == "VERSION") SendStr(fd, "OK MINIGECKOU 7 v0.7.1\n");
     else if (cmd == "HELP") CmdHelp(fd);
     else if (cmd == "QUIT") { SendStr(fd, "OK BYE\n"); return false; }
     else if (cmd == "READ32") CmdRead(fd, a, 32);
@@ -1689,7 +1691,8 @@ static void StopServer() {
 
 INITIALIZE_PLUGIN() {
     OSInitMutex(&sFreezeMutex);
-    PatchBreakpointSyscalls();
+    // v0.7.1: the breakpoint syscalls are installed only when you set the first breakpoint
+    // (v0.7.1 did it here at boot and the console stayed on a black screen).
 }
 
 DEINITIALIZE_PLUGIN() {
