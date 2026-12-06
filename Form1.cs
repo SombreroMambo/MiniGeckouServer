@@ -98,7 +98,7 @@ namespace Mambo
 
         public Form1()
         {
-            Text = "MIYABI v18.11";
+            Text = "MIYABI v19.0";
             StartPosition = FormStartPosition.CenterScreen;
             MinimumSize = new Size(1180, 820);
             Size = new Size(1240, 860);
@@ -190,7 +190,7 @@ namespace Mambo
             PictureBox logo = LoadTopLogo();
             if (logo != null) top.Controls.Add(logo);
             else top.Controls.Add(new Label { Text = "MIYABI", AutoSize = true, Font = new Font(Font, FontStyle.Bold), Padding = new Padding(0, 7, 4, 0) });
-            top.Controls.Add(new Label { Text = "v18.11", AutoSize = true, Font = new Font(Font, FontStyle.Bold), Padding = new Padding(0, 7, 8, 0) });
+            top.Controls.Add(new Label { Text = "v19.0", AutoSize = true, Font = new Font(Font, FontStyle.Bold), Padding = new Padding(0, 7, 8, 0) });
             lblTopTitleInfo = new Label { Text = "Title: Not detected", AutoSize = true, Padding = new Padding(0, 7, 18, 0) };
             Tip(lblTopTitleInfo, "The running game: name and title ID, read automatically when you connect (plugin v6.1), or through FTPiiU, or the name you set.");
             top.Controls.Add(lblTopTitleInfo);
@@ -1283,7 +1283,8 @@ namespace Mambo
             {
                 memoryConnected = true;
                 btnConnect.Text = "Disconnect";
-                Log("Successfully connected (" + reply.Trim() + ")." + (reply.IndexOf("MINIGECKOU 6", StringComparison.OrdinalIgnoreCase) >= 0 ? " Plugin v6: Live Tools (breakpoints, copy, buttons) available."
+                Log("Successfully connected (" + reply.Trim() + ")." + (reply.IndexOf("MINIGECKOU 7", StringComparison.OrdinalIgnoreCase) >= 0 ? " Plugin v7: Live Tools with WORKING breakpoints available."
+                    : reply.IndexOf("MINIGECKOU 6", StringComparison.OrdinalIgnoreCase) >= 0 ? " Plugin v6: Live Tools available (breakpoints need plugin v0.7.0 - update the plugin)."
                     : reply.IndexOf("MINIGECKOU 5", StringComparison.OrdinalIgnoreCase) >= 0 ? " Plugin v5: code patches, fast dumps and quick searches work. Live Tools needs v6." : ""));
                 pluginHasDumpBin = null;
                 pluginHasSearchRange = null;

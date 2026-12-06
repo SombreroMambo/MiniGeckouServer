@@ -239,6 +239,9 @@ namespace Mambo
             tabs.TabPages.Add(LtBuildActivatorPage());
             tabs.TabPages.Add(LtBuildPositionPage());
             tabs.TabPages.Add(LtBuildViewerPage());
+            tabs.TabPages.Add(LtBuildStructPage());
+            tabs.TabPages.Add(LtBuildGraphPage());
+            tabs.TabPages.Add(LtBuildBulkPage());
             page.Controls.Add(tabs);
             return page;
         }
@@ -265,9 +268,9 @@ namespace Mambo
             Tip(txtLtBpAddr, "A DATA address (like your ammo or health), 8 hex digits, or a pointer like [10B8CA20]+58.");
             bar.Controls.Add(txtLtBpAddr);
             cmbLtBpType = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 110 };
-            cmbLtBpType.Items.AddRange(new object[] { "Write", "Read", "Read + Write" });
+            cmbLtBpType.Items.AddRange(new object[] { "Write", "Read", "Read + Write", "Execute (code, test)" });
             cmbLtBpType.SelectedIndex = 0;
-            Tip(cmbLtBpType, "Write = which code CHANGES this address. Read = which code USES it.");
+            Tip(cmbLtBpType, "Write = which code CHANGES this address. Read = which code USES it. Execute = catch the moment the game RUNS a code address (experimental, plugin v0.7.0+).");
             bar.Controls.Add(cmbLtBpType);
             chkLtBpRearm = new CheckBox { Text = "Keep catching", Checked = true, AutoSize = true, Padding = new Padding(4, 6, 4, 0) };
             Tip(chkLtBpRearm, "On: after each hit the breakpoint switches back on, so you collect every different instruction. Off: stops after the first hit.");
@@ -277,6 +280,9 @@ namespace Mambo
             AddButton(bar, "Clear Hits", 80, async delegate { await RunSafeAsync(LtBpResetAsync); }, "Empties the list (the breakpoint stays on).");
             AddButton(bar, "Copy", 60, delegate { LtCopyGrid(gridLtBp); }, "Copies the list as text.");
             AddButton(bar, "Show in Code Tab", 120, async delegate { await RunSafeAsync(LtBpShowInCodeAsync); }, "Opens the selected instruction in the Code tab (load the code area there first).");
+            AddButton(bar, "NOP to Cheats", 100, async delegate { await RunSafeAsync(LtBpNopToCheatsAsync); }, "Makes a cheat that turns the selected instruction off (60000000), with the normal value filled in.");
+            AddButton(bar, "Find Pointer", 90, LtBpFindPointer, "Shows which register + offset the game used, and opens the Pointers tab to find a fixed pointer to that object.");
+            AddButton(bar, "Check Plugin", 95, async delegate { await RunSafeAsync(LtBpCheckAsync); }, "Asks the plugin if breakpoints work (needs MiniGeckou v0.7.0).");
             lblLtBp = NewLabel("Off.");
             bar.Controls.Add(lblLtBp);
 
@@ -318,12 +324,25 @@ namespace Mambo
         private async Task LtBpSetAsync()
         {
             uint addr = await LtResolveAsync(txtLtBpAddr.Text);
-            string type = cmbLtBpType.SelectedIndex == 1 ? "R" : cmbLtBpType.SelectedIndex == 2 ? "RW" : "W";
+            string type = cmbLtBpType.SelectedIndex == 1 ? "R" : cmbLtBpType.SelectedIndex == 2 ? "RW" : cmbLtBpType.SelectedIndex == 3 ? "X" : "W";
+            if (type == "X")
+            {
+                if (addr >= 0x10000000) throw new FormatException("Execute needs a CODE address (02000000-0FFFFFFF), like an instruction from the Code tab.");
+                if (MessageBox.Show(this, "Execute breakpoints are experimental: if the Wii U doesn't pass the hit on, the game can freeze.\r\nSave your game first.\r\n\r\nContinue?",
+                    "Code breakpoint", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes) return;
+            }
             string reply = await LtCmdAsync("BPSET " + addr.ToString("X8") + " " + type + (chkLtBpRearm.Checked ? "" : " NOREARM"));
             gridLtBp.Rows.Clear();
             ltBpRegs.Clear();
             lblLtBp.Text = "On at " + addr.ToString("X8") + " (" + cmbLtBpType.Text + "). Do the thing in the game now.";
             Log("Breakpoint: " + reply);
+            if (reply.IndexOf("SELFTEST=OK", StringComparison.OrdinalIgnoreCase) >= 0)
+                Log("Breakpoint: self-test OK - breakpoints work on this Wii U.");
+            else if (reply.IndexOf("SELFTEST=NONE", StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                Log("Breakpoint: self-test FAILED - the catcher did not run. Plugin older than v0.7.0? (Check Plugin button)");
+                lblLtBp.Text = "Self-test failed: breakpoints won't catch anything. Install MiniGeckou v0.7.0 and click Check Plugin.";
+            }
             ltBpTimer.Start();
         }
 
@@ -398,8 +417,9 @@ namespace Mambo
                 // v18.3: plugin v6.4+ adds "DABR d DSI n" (did the Wii U accept it, how often the catcher ran)
                 string dabr = head.Length > 10 ? head[10] : "?";
                 string dsi = head.Length > 12 ? head[12] : "?";
+                string brk = head.Length > 14 ? head[14] : "";
                 if (bp != "00000000") lblLtBp.Text = "On at " + bp + (armed ? " (waiting)" : " (just hit)") + " - " + gridLtBp.Rows.Count + " instructions, " + total + " hits." +
-                                                     "  [DABR=" + dabr + ", catcher ran " + dsi + "x]";
+                                                     "  [DABR=" + dabr + ", catcher ran " + dsi + "x" + (brk.Length > 0 ? ", code " + brk + "x" : ", plugin older than v0.7.0?") + "]";
                 LtBpShowRegs();
             }
             catch (Exception ex)
