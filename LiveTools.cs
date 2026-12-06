@@ -234,6 +234,7 @@ namespace Mambo
         {
             var page = new TabPage("Live Tools");
             var tabs = new TabControl { Dock = DockStyle.Fill };
+            ltTabs = tabs;
             tabs.TabPages.Add(LtBuildBreakpointPage());
             tabs.TabPages.Add(LtBuildCopyPage());
             tabs.TabPages.Add(LtBuildActivatorPage());
@@ -242,6 +243,14 @@ namespace Mambo
             tabs.TabPages.Add(LtBuildStructPage());
             tabs.TabPages.Add(LtBuildGraphPage());
             tabs.TabPages.Add(LtBuildBulkPage());
+            tabs.TabPages.Add(LtBuildCavePage());
+            LtAddBpMenu(gridLtView, delegate (int row, int col)
+            {
+                string name = col >= 0 ? gridLtView.Columns[col].Name : "";
+                if (!name.StartsWith("W") || ltViewStart == 0) return null;
+                return ltViewStart + (uint)(row * 16 + (name[1] - '0') * 4);
+            });
+            LtAddBpMenu(gridLtSt, delegate (int row, int col) { return ltStStart == 0 ? (uint?)null : ltStStart + (uint)(row * 4); });
             page.Controls.Add(tabs);
             return page;
         }
