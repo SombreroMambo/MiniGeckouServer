@@ -47,6 +47,15 @@
 //   BPHITS                                 -> OK BPHITS n TOTAL t ARMED a BP A /
 //                                             "HIT ins LR lr DAR d COUNT c r0 r1 ... r31" lines / END BPHITS
 //   BPRESET (clear the hit list) / BPCLEAR (breakpoint off)
+// New in v7 (MIYABI v19):
+//   PING                                   -> OK MINIGECKOU 7
+//   Breakpoints really work now: on a normal (retail) Wii U the kernel's "set data breakpoint" call
+//   (syscall 0x4B) is an empty stub, so the CPU breakpoint was never switched on. The plugin now puts
+//   its own small kernel function in that slot (and in 0x4C for code breakpoints) while it is loaded.
+//   (Same idea as the wiiu-env gdbstub plugin.)
+//   BPSET A X [NOREARM]                    -> EXPERIMENTAL code breakpoint (IABR): catches the moment
+//                                             the game RUNS the instruction at code address A (registers!)
+//   BPINFO                                 -> OK BPINFO PATCHED p DSI d BRK b ARMED a BP A MODE m
 
 #include <wups.h>
 
@@ -85,7 +94,7 @@
 
 WUPS_PLUGIN_NAME("MiniGeckou Server");
 WUPS_PLUGIN_DESCRIPTION("MiniGeckou memory server for MIYABI (port 7333) - v6, breakpoints, copy, buttons");
-WUPS_PLUGIN_VERSION("v0.6.8");
+WUPS_PLUGIN_VERSION("v0.7.0");
 WUPS_PLUGIN_AUTHOR("MiniGeckou");
 WUPS_PLUGIN_LICENSE("MIT");
 
@@ -471,10 +480,79 @@ static void WriteWordIfValid(uint32_t a, uint32_t v) {
 // BEFORE the instruction runs; we write down the instruction address, LR and registers, switch the
 // breakpoint off on that core and let the game go on (the instruction then runs normally).
 // "Re-arm" switches it back on after a short pause, so you collect every different writer.
-typedef BOOL (*OSSetDABRFn)(BOOL allCores, uint32_t address, BOOL matchReads, BOOL matchWrites);
-static OSSetDABRFn sSetDABR = nullptr;
-static OSExceptionCallbackFn sPrevDsi = nullptr;
-static bool sDsiInstalled = false;
+// v7: on retail the kernel's DABR/IABR syscalls are empty stubs. We install our own kernel functions.
+// They run in kernel mode (called through the syscall table), so they only touch CPU registers and
+// the kernel's own "tell the other cores" helpers (addresses for firmware 5.5.x, as in wiiu-env gdbstub).
+#define MG_KiInitRendezvous      ((void (*)(void *)) 0xfff097c4)
+#define MG_KiSendICIToOtherCores ((void (*)(uint32_t, uint32_t, uint32_t, uint32_t)) 0xfff052c8)
+#define MG_KiWaitRendezvous      ((void (*)(void *, uint32_t)) 0xfff097e0)
+static constexpr uint32_t SC_SET_DABR = 0x4B, SC_SET_IABR = 0x4C;
+static constexpr uint32_t SC_ORIG_DABR = 0xfff036a0, SC_ORIG_IABR = 0xfff0370c;
+static bool sSyscallsPatched = false;
+
+// Kernel side. value = finished register value (address | flags), allCores = also the other 2 cores.
+extern "C" void __attribute__((noinline)) MgKernelSetDABR(uint32_t value, int32_t allCores) {
+    asm volatile("mtspr 1013, %0\n" : : "r"(value) :);
+    if (allCores != 0) {
+        register int r13 asm("r13");
+        MG_KiInitRendezvous(reinterpret_cast<void *>(r13 + -0x72a0));
+        MG_KiSendICIToOtherCores(5, value, 0, 1);
+        MG_KiWaitRendezvous(reinterpret_cast<void *>(r13 + -0x72a0), 7);
+    }
+}
+extern "C" void __attribute__((noinline)) MgKernelSetIABR(uint32_t value, int32_t allCores) {
+    asm volatile("mtspr 1010, %0\n" : : "r"(value) :);
+    if (allCores != 0) {
+        register int r13 asm("r13");
+        MG_KiInitRendezvous(reinterpret_cast<void *>(r13 + -0x7290));
+        MG_KiSendICIToOtherCores(10, value, 0, 1);
+        MG_KiWaitRendezvous(reinterpret_cast<void *>(r13 + -0x7290), 7);
+    }
+}
+
+// User side: call our syscalls directly ("li r0,N<<8; sc", like SyscallKernelCopy above).
+static void __attribute__((noinline)) ScSetDABR(uint32_t value, int32_t allCores) {
+    asm volatile("mr 3, %0\n"
+                 "mr 4, %1\n"
+                 "li 0, 0x4B00\n"
+                 "sc\n"
+                 :
+                 : "r"(value), "r"(allCores)
+                 : "0", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "ctr", "cr0", "xer", "memory");
+}
+static void __attribute__((noinline)) ScSetIABR(uint32_t value, int32_t allCores) {
+    asm volatile("mr 3, %0\n"
+                 "mr 4, %1\n"
+                 "li 0, 0x4C00\n"
+                 "sc\n"
+                 :
+                 : "r"(value), "r"(allCores)
+                 : "0", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "ctr", "cr0", "xer", "memory");
+}
+
+static void PatchBreakpointSyscalls() {
+    if (sSyscallsPatched) return;
+    KernelPatchSyscall(SC_SET_DABR, (uint32_t) &MgKernelSetDABR);
+    KernelPatchSyscall(SC_SET_IABR, (uint32_t) &MgKernelSetIABR);
+    sSyscallsPatched = true;
+}
+static void RestoreBreakpointSyscalls() {
+    if (!sSyscallsPatched) return;
+    KernelPatchSyscall(SC_SET_DABR, SC_ORIG_DABR);
+    KernelPatchSyscall(SC_SET_IABR, SC_ORIG_IABR);
+    sSyscallsPatched = false;
+}
+
+// DABR value: address (8-byte block) | 4 (translation on, like the game) | 1 read | 2 write. 0 = off.
+static uint32_t DabrValue(uint32_t addr, bool rd, bool wr) {
+    if (!addr || (!rd && !wr)) return 0;
+    return (addr & ~7u) | 4u | (rd ? 1u : 0u) | (wr ? 2u : 0u);
+}
+// IABR value: address | 2 (translation on) | 1 (enabled). 0 = off.
+static uint32_t IabrValue(uint32_t addr) { return addr ? ((addr & ~3u) | 3u) : 0; }
+
+static OSExceptionCallbackFn sPrevDsi = nullptr, sPrevBrk = nullptr;
+static bool sDsiInstalled = false, sBrkInstalled = false;
 
 struct BpHit {
     uint32_t srr0, lr, dar, count;
@@ -484,48 +562,70 @@ static constexpr int MAX_HITS = 32;
 static BpHit sHits[MAX_HITS];
 static volatile int sHitCount = 0;
 static volatile uint32_t sBpAddr = 0;      // 0 = no breakpoint
-static volatile bool sBpRead = false, sBpWrite = true, sBpRearm = true;
+static volatile bool sBpRead = false, sBpWrite = true, sBpRearm = true, sBpExec = false;
 static volatile bool sBpArmed = false;
 static volatile uint64_t sBpLastHitTick = 0;
 static volatile uint32_t sBpTotal = 0;
+static volatile int sDabrResult = -1;     // 1 = our kernel function is in place and was called
+static volatile uint32_t sDsiCalls = 0;   // how often our DSI catcher ran
+static volatile uint32_t sBrkCalls = 0;   // how often our code-breakpoint catcher ran
 
-static volatile uint32_t sDabrBtBit = 0;   // v6.6: 0 or 4 (DABR bit 29, "translation enable", must match MSR[DR])
-static volatile int sDabrResult = -1;   // v6.4: what OSSetDABR answered (1 = accepted, 0 = refused)
-static volatile uint32_t sDsiCalls = 0; // v6.4: how often our DSI callback ran at all
+static void RecordHit(OSContext *ctx) {
+    sBpArmed = false;
+    sBpTotal = sBpTotal + 1;
+    int n = sHitCount, i = 0;
+    for (; i < n; i++) if (sHits[i].srr0 == ctx->srr0) break;
+    if (i < n) sHits[i].count++;
+    else if (n < MAX_HITS) {
+        BpHit &h = sHits[n];
+        h.srr0 = ctx->srr0; h.lr = ctx->lr; h.dar = sBpExec ? ctx->srr0 : ctx->dar; h.count = 1;
+        for (int r = 0; r < 32; r++) h.gpr[r] = ctx->gpr[r];
+        sHitCount = n + 1;
+    }
+    sBpLastHitTick = (uint64_t) OSGetSystemTime();
+}
 
 static BOOL DsiCallback(OSContext *ctx) {
     sDsiCalls = sDsiCalls + 1;
     uint32_t bp = sBpAddr;
-    // DSISR bit 0x00400000 = "data breakpoint matched". Also check the address, to be sure it's ours.
-    if (bp && (ctx->dsisr & 0x00400000) && ((ctx->dar & ~7u) == (bp & ~7u))) {
-        if (sSetDABR) sSetDABR(FALSE, 0, FALSE, FALSE);   // off on this core, so the instruction can run
-        sBpArmed = false;
-        sBpTotal = sBpTotal + 1;
-        int n = sHitCount, i = 0;
-        for (; i < n; i++) if (sHits[i].srr0 == ctx->srr0) break;
-        if (i < n) sHits[i].count++;
-        else if (n < MAX_HITS) {
-            BpHit &h = sHits[n];
-            h.srr0 = ctx->srr0; h.lr = ctx->lr; h.dar = ctx->dar; h.count = 1;
-            for (int r = 0; r < 32; r++) h.gpr[r] = ctx->gpr[r];
-            sHitCount = n + 1;
-        }
-        sBpLastHitTick = (uint64_t) OSGetSystemTime();
-        return TRUE;   // go on
+    // DSISR bit 0x00400000 = "data breakpoint matched".
+    if (bp && !sBpExec && (ctx->dsisr & 0x00400000)) {
+        ScSetDABR(0, FALSE);   // off on this core, so the instruction can run (re-armed 50 ms later)
+        RecordHit(ctx);
+        return TRUE;           // go on
     }
     if (sPrevDsi) return sPrevDsi(ctx);
-    return FALSE;      // not ours: the normal crash handling happens
+    return FALSE;              // not ours: the normal crash handling happens
+}
+
+static BOOL BrkCallback(OSContext *ctx) {
+    sBrkCalls = sBrkCalls + 1;
+    if (sBpAddr && sBpExec) {
+        ScSetIABR(0, FALSE);
+        RecordHit(ctx);
+        return TRUE;
+    }
+    if (sPrevBrk) return sPrevBrk(ctx);
+    return FALSE;
+}
+
+static void AttachCatchers() {
+    OSExceptionCallbackFn prev = OSSetExceptionCallbackEx(OS_EXCEPTION_MODE_GLOBAL_ALL_CORES, OS_EXCEPTION_TYPE_DSI, DsiCallback);
+    if (prev != DsiCallback && prev != nullptr) sPrevDsi = prev;
+    sDsiInstalled = true;
+    if (sBpExec) {
+        prev = OSSetExceptionCallbackEx(OS_EXCEPTION_MODE_GLOBAL_ALL_CORES, OS_EXCEPTION_TYPE_BREAKPOINT, BrkCallback);
+        if (prev != BrkCallback && prev != nullptr) sPrevBrk = prev;
+        sBrkInstalled = true;
+    }
 }
 
 static bool BpArm() {
-    if (!sSetDABR || !sBpAddr) return false;
-    // v6.5: attach our catcher again each time (another plugin or the game may have replaced it).
-    {
-        OSExceptionCallbackFn prev = OSSetExceptionCallbackEx(OS_EXCEPTION_MODE_GLOBAL_ALL_CORES, OS_EXCEPTION_TYPE_DSI, DsiCallback);
-        if (prev != DsiCallback && prev != nullptr) sPrevDsi = prev;
-        sDsiInstalled = true;
-    }
-    sDabrResult = sSetDABR(TRUE, (sBpAddr & ~7u) | sDabrBtBit, sBpRead ? TRUE : FALSE, sBpWrite ? TRUE : FALSE) ? 1 : 0;
+    if (!sSyscallsPatched || !sBpAddr) return false;
+    AttachCatchers();   // again each time (another plugin or the game may have replaced it)
+    if (sBpExec) ScSetIABR(IabrValue(sBpAddr), TRUE);
+    else ScSetDABR(DabrValue(sBpAddr, sBpRead, sBpWrite), TRUE);
+    sDabrResult = 1;
     sBpArmed = true;
     return true;
 }
@@ -533,17 +633,15 @@ static bool BpArm() {
 static void BpOff() {
     sBpAddr = 0;
     sBpArmed = false;
-    if (sSetDABR) sSetDABR(TRUE, 0, FALSE, FALSE);
+    if (sSyscallsPatched) {
+        ScSetDABR(0, TRUE);
+        ScSetIABR(0, TRUE);
+    }
 }
 
 static bool BpInstall() {
-    if (!sSetDABR) sSetDABR = (OSSetDABRFn) CoreinitFunction("OSSetDABR");
-    if (!sSetDABR) return false;
-    if (!sDsiInstalled) {
-        sPrevDsi      = OSSetExceptionCallbackEx(OS_EXCEPTION_MODE_GLOBAL_ALL_CORES, OS_EXCEPTION_TYPE_DSI, DsiCallback);
-        sDsiInstalled = true;
-    }
-    return true;
+    PatchBreakpointSyscalls();
+    return sSyscallsPatched;
 }
 
 static void BpUninstall() {
@@ -552,6 +650,11 @@ static void BpUninstall() {
         OSSetExceptionCallbackEx(OS_EXCEPTION_MODE_GLOBAL_ALL_CORES, OS_EXCEPTION_TYPE_DSI, sPrevDsi);
         sDsiInstalled = false;
         sPrevDsi      = nullptr;
+    }
+    if (sBrkInstalled) {
+        OSSetExceptionCallbackEx(OS_EXCEPTION_MODE_GLOBAL_ALL_CORES, OS_EXCEPTION_TYPE_BREAKPOINT, sPrevBrk);
+        sBrkInstalled = false;
+        sPrevBrk      = nullptr;
     }
 }
 
@@ -1301,10 +1404,10 @@ static void CmdCopyList(int fd) {
     SendStr(fd, out);
 }
 
-// BPSET ADDRESS R|W|RW [NOREARM]
+// BPSET ADDRESS R|W|RW|X [NOREARM]
 static void CmdBpSet(int fd, const std::vector<std::string> &a) {
     uint32_t addr;
-    if (a.size() < 2 || !ParseHex(a[1], addr)) { SendStr(fd, "ERR USAGE BPSET ADDRESS [R|W|RW] [NOREARM]\n"); return; }
+    if (a.size() < 2 || !ParseHex(a[1], addr)) { SendStr(fd, "ERR USAGE BPSET ADDRESS [R|W|RW|X] [NOREARM]\n"); return; }
     std::string m = a.size() > 2 ? a[2] : "W";
     for (auto &ch : m) ch = (char) toupper((unsigned char) ch);
     bool rearm = true;
@@ -1313,51 +1416,55 @@ static void CmdBpSet(int fd, const std::vector<std::string> &a) {
         for (auto &ch : w) ch = (char) toupper((unsigned char) ch);
         if (w == "NOREARM") rearm = false;
     }
-    if (IsCodeAddress(addr) || !RangeValid(addr, 4)) { SendStr(fd, "ERR BAD_ADDRESS (use a data address, not code)\n"); return; }
-    if (!BpInstall()) { SendStr(fd, "ERR NO_DABR (OSSetDABR not found)\n"); return; }
+    bool exec = m == "X";
+    if (exec) {
+        if (!IsCodeAddress(addr) || (addr & 3)) { SendStr(fd, "ERR BAD_ADDRESS (X needs a code address)\n"); return; }
+    } else if (IsCodeAddress(addr) || !RangeValid(addr, 4)) { SendStr(fd, "ERR BAD_ADDRESS (use a data address, not code)\n"); return; }
+    if (!BpInstall()) { SendStr(fd, "ERR NO_DABR (could not install the kernel function)\n"); return; }
     BpOff();
     sHitCount = 0;
     sBpTotal  = 0;
-    sBpRead   = m.find('R') != std::string::npos;
-    sBpWrite  = m.find('W') != std::string::npos;
-    if (!sBpRead && !sBpWrite) sBpWrite = true;
+    sBpExec   = exec;
+    sBpRead   = !exec && m.find('R') != std::string::npos;
+    sBpWrite  = !exec && m.find('W') != std::string::npos;
+    if (!exec && !sBpRead && !sBpWrite) sBpWrite = true;
     sBpRearm = rearm;
 
-    // v6.6 self-test: arm as a READ breakpoint, read the address ourselves, see if our catcher runs.
-    // Try without and with the DABR "translation" bit (bit 29 = value 4).
-    const char *selftest = "NONE";
-    {
+    // Self-test (data breakpoints only): arm as READ, read the address ourselves, see if our catcher runs.
+    const char *selftest = "SKIPPED";
+    if (!exec) {
         bool wantR = sBpRead, wantW = sBpWrite;
-        const uint32_t tryBits[2] = {0, 4};
-        for (int t = 0; t < 2; t++) {
-            sDabrBtBit = tryBits[t];
-            sBpRead = true; sBpWrite = false; sBpRearm = false;
-            sBpAddr = addr;
-            uint32_t before = sDsiCalls;
-            BpArm();
-            volatile uint32_t probe = *(volatile uint32_t *) (addr & ~3u);
-            (void) probe;
-            OSSleepTicks(OSMillisecondsToTicks(2));
-            bool fired = sDsiCalls != before;
-            BpOff();
-            if (fired) { selftest = t == 0 ? "OK" : "OK_BT"; break; }
-        }
-        if (selftest[0] == 'N') sDabrBtBit = 4;   // nothing fired: keep the bit on (games run with translation on)
+        sBpRead = true; sBpWrite = false; sBpRearm = false;
+        sBpAddr = addr;
+        uint32_t before = sDsiCalls;
+        BpArm();
+        volatile uint32_t probe = *(volatile uint32_t *) (addr & ~3u);
+        (void) probe;
+        OSSleepTicks(OSMillisecondsToTicks(2));
+        bool fired = sDsiCalls != before;
+        BpOff();
+        selftest = fired ? "OK" : "NONE";
         sHitCount = 0; sBpTotal = 0;
         sBpRead = wantR; sBpWrite = wantW;
-        if (!sBpRead && !sBpWrite) sBpWrite = true;
         sBpRearm = rearm;
     }
-    sBpAddr  = addr;
+    sBpAddr = addr;
     BpArm();
-    SendF(fd, "OK BPSET %08X %s%s%s DABR=%d SELFTEST=%s\n", (unsigned) addr, sBpRead ? "R" : "", sBpWrite ? "W" : "", rearm ? "" : " NOREARM", (int) sDabrResult, selftest);
+    SendF(fd, "OK BPSET %08X %s%s%s%s DABR=%d SELFTEST=%s\n", (unsigned) addr, exec ? "X" : "", sBpRead ? "R" : "", sBpWrite ? "W" : "",
+          rearm ? "" : " NOREARM", (int) sDabrResult, selftest);
+}
+
+static void CmdBpInfo(int fd) {
+    SendF(fd, "OK BPINFO PATCHED %d DSI %u BRK %u ARMED %d BP %08X MODE %s TOTAL %u\n", sSyscallsPatched ? 1 : 0, (unsigned) sDsiCalls,
+          (unsigned) sBrkCalls, sBpArmed ? 1 : 0, (unsigned) sBpAddr, sBpExec ? "X" : (sBpRead && sBpWrite ? "RW" : (sBpRead ? "R" : "W")),
+          (unsigned) sBpTotal);
 }
 
 static void CmdBpHits(int fd) {
     std::string out;
     char buf[64];
     int n = sHitCount;
-    snprintf(buf, sizeof(buf), "OK BPHITS %d TOTAL %u ARMED %d BP %08X DABR %d DSI %u\n", n, (unsigned) sBpTotal, sBpArmed ? 1 : 0, (unsigned) sBpAddr, (int) sDabrResult, (unsigned) sDsiCalls);
+    snprintf(buf, sizeof(buf), "OK BPHITS %d TOTAL %u ARMED %d BP %08X DABR %d DSI %u BRK %u\n", n, (unsigned) sBpTotal, sBpArmed ? 1 : 0, (unsigned) sBpAddr, (int) sDabrResult, (unsigned) sDsiCalls, (unsigned) sBrkCalls);
     out = buf;
     for (int i = 0; i < n; i++) {
         const BpHit &h = sHits[i];
@@ -1438,7 +1545,7 @@ static void CmdHelp(int fd) {
             "MEMMAP | MODULES | SYMBOL A | TITLE | TITLEINFO | KINFO A | KTEST FLUSH A / SC / LIB\n"
             "FREEZE A V [8|16|32] [BTN=hex] [MODE=HOLD|TOGGLE] [ADDF] | UNFREEZE A | UNFREEZEALL | FREEZELIST\n"
             "COPY ID SRC DST COUNT [OX OY OZ] [BTN=hex] [MODE=..] | UNCOPY ID | COPYCLEAR | COPYLIST  (SRC/DST: A or A>OFF>OFF)\n"
-            "BUTTONS | AUTOHOLD MASK [COMBO] | TURBO MASK [COMBO] [FRAMES] | BPSET A [R|W|RW] [NOREARM] | BPHITS | BPRESET | BPCLEAR\n"
+            "BUTTONS | AUTOHOLD MASK [COMBO] | TURBO MASK [COMBO] [FRAMES] | BPSET A [R|W|RW|X] [NOREARM] | BPHITS | BPINFO | BPRESET | BPCLEAR\n"
             "END HELP\n");
 }
 
@@ -1449,8 +1556,8 @@ static bool HandleCommand(int fd, const std::string &line) {
     std::string cmd = a[0];
     for (auto &ch : cmd) ch = (char) toupper((unsigned char) ch);
 
-    if (cmd == "PING") SendStr(fd, "OK MINIGECKOU 6\n");
-    else if (cmd == "VERSION") SendStr(fd, "OK MINIGECKOU 6 v0.6.8\n");
+    if (cmd == "PING") SendStr(fd, "OK MINIGECKOU 7\n");
+    else if (cmd == "VERSION") SendStr(fd, "OK MINIGECKOU 7 v0.7.0\n");
     else if (cmd == "HELP") CmdHelp(fd);
     else if (cmd == "QUIT") { SendStr(fd, "OK BYE\n"); return false; }
     else if (cmd == "READ32") CmdRead(fd, a, 32);
@@ -1513,6 +1620,7 @@ static bool HandleCommand(int fd, const std::string &line) {
     else if (cmd == "BPHITS") CmdBpHits(fd);
     else if (cmd == "BPRESET") { sHitCount = 0; sBpTotal = 0; if (sBpAddr && !sBpArmed) BpArm(); SendStr(fd, "OK BPRESET\n"); }
     else if (cmd == "BPCLEAR") { BpOff(); SendStr(fd, "OK BPCLEAR\n"); }
+    else if (cmd == "BPINFO") CmdBpInfo(fd);
     else SendStr(fd, "ERR BAD_COMMAND\n");
     return true;
 }
@@ -1581,6 +1689,13 @@ static void StopServer() {
 
 INITIALIZE_PLUGIN() {
     OSInitMutex(&sFreezeMutex);
+    PatchBreakpointSyscalls();
+}
+
+DEINITIALIZE_PLUGIN() {
+    // The syscall table must not point into a plugin that is gone.
+    BpUninstall();
+    RestoreBreakpointSyscalls();
 }
 
 ON_APPLICATION_START() {

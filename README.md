@@ -1,4 +1,11 @@
-# MiniGeckou Server v6 (Wii U side of MIYABI, port 7333)
+# MiniGeckou Server v7 (Wii U side of MIYABI, port 7333)
+
+v7.0 makes breakpoints really work. On a normal Wii U the kernel's "set data breakpoint" call is an
+empty stub, so before v7 the CPU breakpoint was never switched on (MIYABI showed "catcher ran 0x").
+The plugin now installs its own small kernel function for it while it is loaded (same idea as the
+wiiu-env gdbstub plugin), and restores the original when it is unloaded.
+Also new: experimental code breakpoints (BPSET A X) and BPINFO.
+
 
 v6.1 adds TITLEINFO (game name + product code, used by MIYABI v18.2).
 v6 adds: write/read breakpoints, copy-every-frame (magnet / teleport), GamePad button activators
