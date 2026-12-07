@@ -55,6 +55,7 @@
 //   (syscall 0x4B) is an empty stub, so the CPU breakpoint was never switched on. The plugin now puts
 //   its own small kernel function in that slot (and in 0x4C for code breakpoints) while it is loaded.
 //   (Same idea as the wiiu-env gdbstub plugin.)
+//   v0.8.1: SCREEN up to full size (screenshots), 565 mode (half the data), averaged shrinking in the server thread.
 //   v0.8.0: SCREEN [TV|DRC] [W] [H] -> small live picture of the TV / GamePad (for MIYABI's Live Screen tab).
 //   v0.7.2: code breakpoint (X) now uses a trap instruction + PROGRAM exception (IABR crashed).
 //   BPSET A X [NOREARM]                    -> code breakpoint (trap): catches the moment
@@ -104,7 +105,7 @@
 
 WUPS_PLUGIN_NAME("MiniGeckou Server");
 WUPS_PLUGIN_DESCRIPTION("MiniGeckou memory server for MIYABI (port 7333) - v6, breakpoints, copy, buttons");
-WUPS_PLUGIN_VERSION("v0.8.0");
+WUPS_PLUGIN_VERSION("v0.8.1");
 WUPS_PLUGIN_AUTHOR("MiniGeckou");
 WUPS_PLUGIN_LICENSE("MIT");
 
@@ -723,29 +724,33 @@ static void BpUninstall() {
 
 // ------------------------------------------------------------------ v0.8: live screen (SCREEN command)
 // Same way as wiiu-env's ScreenshotWUPS: when MIYABI asks for a picture, the next time the game copies
-// its finished picture to the TV (or GamePad), we let the GPU copy it into a plain (linear) RGBA8 picture,
-// wait for the GPU, shrink it on the CPU to a small size and hand it to the server thread.
-// Nothing happens unless MIYABI asks, so the game runs normally otherwise.
+// its finished picture to the TV (or GamePad), we let the GPU copy it into a plain (linear) RGBA8 picture
+// and wait for the GPU. That is all the game thread does (v0.8.1: the shrinking moved to the server thread,
+// so the game stutters less). Nothing happens unless MIYABI asks.
 static volatile int sScrWant = 0;        // 0 = nothing, 1 = TV, 2 = GamePad
-static volatile int sScrReady = 0;
-static volatile uint32_t sScrW = 320, sScrH = 180;
+static volatile int sScrReady = 0;       // 1 = sScrCopy holds a fresh picture
 static volatile uint32_t sScrSrcW = 0, sScrSrcH = 0;
 static volatile uint32_t sScrSrgb = 0;
-static uint32_t *sScrOut = nullptr;      // sScrW * sScrH words, 0xRRGGBBAA
+static uint8_t *sScrOut = nullptr;       // output picture (RGBA8 or RGB565)
+static uint32_t sScrOutSize = 0;
 static GX2Surface sScrCopy;              // linear RGBA8 copy of the full picture
 static bool sScrCopyOk = false;
 static uint32_t sTvFormat = 0, sDrcFormat = 0;
-static constexpr uint32_t SCR_MAX_W = 480, SCR_MAX_H = 270;
+static constexpr uint32_t SCR_MAX_W = 1920, SCR_MAX_H = 1080;
 
 static void ScrFreeCopy() {
     if (sScrCopyOk && sScrCopy.image) MEMFreeToMappedMemory(sScrCopy.image);
     sScrCopy.image = nullptr;
     sScrCopyOk = false;
+    if (sScrOut) MEMFreeToMappedMemory(sScrOut);
+    sScrOut = nullptr;
+    sScrOutSize = 0;
 }
 
 static bool ScrPrepareCopy(uint32_t w, uint32_t h) {
     if (sScrCopyOk && sScrCopy.width == w && sScrCopy.height == h) return true;
-    ScrFreeCopy();
+    if (sScrCopyOk && sScrCopy.image) MEMFreeToMappedMemory(sScrCopy.image);
+    sScrCopyOk = false;
     memset(&sScrCopy, 0, sizeof(sScrCopy));
     sScrCopy.dim       = GX2_SURFACE_DIM_TEXTURE_2D;
     sScrCopy.width     = w;
@@ -764,35 +769,22 @@ static bool ScrPrepareCopy(uint32_t w, uint32_t h) {
 }
 
 static void ScrCapture(const GX2ColorBuffer *cb, int target) {
-    if (!cb || !sScrOut) return;
+    if (!cb) return;
     const GX2Surface &src = cb->surface;
     if (src.width == 0 || src.height == 0) return;
+    if (src.aa != GX2_AA_MODE1X) { sScrReady = -2; sScrWant = 0; return; }   // anti-aliased: not supported yet
     if (!ScrPrepareCopy(src.width, src.height)) { sScrReady = -1; sScrWant = 0; return; }
     GX2Invalidate(GX2_INVALIDATE_MODE_CPU, sScrCopy.image, sScrCopy.imageSize);
-    if (src.aa == GX2_AA_MODE1X) {
-        GX2CopySurface(&src, cb->viewMip, cb->viewFirstSlice, &sScrCopy, 0, 0);
-    } else {
-        sScrReady = -2;   // anti-aliased picture: not supported yet
-        sScrWant = 0;
-        return;
-    }
+    GX2CopySurface(&src, cb->viewMip, cb->viewFirstSlice, &sScrCopy, 0, 0);
     GX2Invalidate(GX2_INVALIDATE_MODE_COLOR_BUFFER, sScrCopy.image, sScrCopy.imageSize);
     GX2DrawDone();
     DCInvalidateRange(sScrCopy.image, sScrCopy.imageSize);
-    uint32_t ow = sScrW, oh = sScrH, pitch = sScrCopy.pitch;
-    const uint32_t *in = (const uint32_t *) sScrCopy.image;
-    for (uint32_t y = 0; y < oh; y++) {
-        uint32_t sy = (uint32_t) (((uint64_t) y * src.height) / oh);
-        const uint32_t *row = in + (size_t) sy * pitch;
-        uint32_t *o = sScrOut + (size_t) y * ow;
-        for (uint32_t x = 0; x < ow; x++) o[x] = row[((uint64_t) x * src.width) / ow];
-    }
     sScrSrcW = src.width;
     sScrSrcH = src.height;
     sScrSrgb = ((target == 1 ? sTvFormat : sDrcFormat) & 0x400) ? 1 : 0;
     OSMemoryBarrier();
-    sScrReady = 1;
     sScrWant = 0;
+    sScrReady = 1;
 }
 
 DECL_FUNCTION(void, GX2CopyColorBufferToScanBuffer, const GX2ColorBuffer *colorBuffer, GX2ScanTarget scanTarget) {
@@ -1642,30 +1634,67 @@ static void CmdBpHits(int fd) {
 }
 
 
-// SCREEN [TV|DRC] [W] [H] -> "OK SCREEN w h srcW srcH srgb bytes\n" + w*h*4 bytes (0xRRGGBBAA each)
+// SCREEN [TV|DRC] [W] [H] [RGBA|565] -> "OK SCREEN w h srcW srcH srgb bytes fmt\n" + picture
+//   RGBA: w*h*4 bytes (R,G,B,A).  565: w*h*2 bytes (big endian RRRRRGGGGGGBBBBB), half the size = faster.
+//   Shrinking averages the pixels (sharper looking than v0.8.0) and runs here, not in the game thread.
 static void CmdScreen(int fd, const std::vector<std::string> &a) {
     int target = 1;
     uint32_t w = 320, h = 180;
+    bool f565 = false;
     if (a.size() > 1) { std::string t = a[1]; for (auto &ch : t) ch = (char) toupper((unsigned char) ch); if (t == "DRC" || t == "GAMEPAD") target = 2; }
     if (a.size() > 3) { w = (uint32_t) strtoul(a[2].c_str(), nullptr, 10); h = (uint32_t) strtoul(a[3].c_str(), nullptr, 10); }
+    if (a.size() > 4 && a[4] == "565") f565 = true;
     if (w < 16) w = 16;
     if (h < 9) h = 9;
     if (w > SCR_MAX_W) w = SCR_MAX_W;
     if (h > SCR_MAX_H) h = SCR_MAX_H;
-    if (!sScrOut) sScrOut = (uint32_t *) malloc(SCR_MAX_W * SCR_MAX_H * 4);
-    if (!sScrOut) { SendStr(fd, "ERR SCREEN no memory\n"); return; }
-    sScrW = w; sScrH = h;
     sScrReady = 0;
     OSMemoryBarrier();
     sScrWant = target;
-    for (int i = 0; i < 200 && sScrReady == 0; i++) OSSleepTicks(OSMillisecondsToTicks(5));   // up to 1 s
+    for (int i = 0; i < 400 && sScrReady == 0; i++) OSSleepTicks(OSMillisecondsToTicks(2));   // up to ~1 s
     int r = sScrReady;
     sScrWant = 0;
     if (r == 0) { SendStr(fd, "ERR SCREEN no picture (game paused or not drawing to that screen?)\n"); return; }
     if (r == -1) { SendStr(fd, "ERR SCREEN could not get GPU memory\n"); return; }
     if (r == -2) { SendStr(fd, "ERR SCREEN anti-aliased picture not supported yet\n"); return; }
-    uint32_t bytes = w * h * 4;
-    if (!SendF(fd, "OK SCREEN %u %u %u %u %u %u\n", (unsigned) w, (unsigned) h, (unsigned) sScrSrcW, (unsigned) sScrSrcH, (unsigned) sScrSrgb, (unsigned) bytes)) return;
+    uint32_t sw = sScrSrcW, sh = sScrSrcH;
+    if (w > sw) w = sw;
+    if (h > sh) h = sh;
+    uint32_t bpp = f565 ? 2 : 4;
+    uint32_t bytes = w * h * bpp;
+    if (bytes > sScrOutSize) {
+        if (sScrOut) MEMFreeToMappedMemory(sScrOut);
+        sScrOut = (uint8_t *) MEMAllocFromMappedMemoryEx(bytes, 0x40);
+        sScrOutSize = sScrOut ? bytes : 0;
+    }
+    if (!sScrOut) { SendStr(fd, "ERR SCREEN no memory\n"); return; }
+    const uint32_t *in = (const uint32_t *) sScrCopy.image;
+    uint32_t pitch = sScrCopy.pitch;
+    // Average up to 4x4 source pixels per output pixel.
+    uint32_t stepX = sw / w, stepY = sh / h;
+    if (stepX < 1) stepX = 1;
+    if (stepY < 1) stepY = 1;
+    uint32_t sx = stepX > 4 ? 4 : stepX, sy = stepY > 4 ? 4 : stepY;
+    uint32_t n = sx * sy;
+    for (uint32_t y = 0; y < h; y++) {
+        uint32_t y0 = (uint32_t) (((uint64_t) y * sh) / h);
+        for (uint32_t x = 0; x < w; x++) {
+            uint32_t x0 = (uint32_t) (((uint64_t) x * sw) / w);
+            uint32_t rr = 0, gg = 0, bb = 0;
+            for (uint32_t dy = 0; dy < sy; dy++) {
+                const uint32_t *row = in + (size_t) (y0 + dy) * pitch + x0;
+                for (uint32_t dx = 0; dx < sx; dx++) {
+                    uint32_t p = row[dx];
+                    rr += p >> 24; gg += (p >> 16) & 0xFF; bb += (p >> 8) & 0xFF;
+                }
+            }
+            rr /= n; gg /= n; bb /= n;
+            size_t o = (size_t) y * w + x;
+            if (f565) ((uint16_t *) sScrOut)[o] = (uint16_t) (((rr >> 3) << 11) | ((gg >> 2) << 5) | (bb >> 3));
+            else ((uint32_t *) sScrOut)[o] = (rr << 24) | (gg << 16) | (bb << 8) | 0xFF;
+        }
+    }
+    if (!SendF(fd, "OK SCREEN %u %u %u %u %u %u %s\n", (unsigned) w, (unsigned) h, (unsigned) sw, (unsigned) sh, (unsigned) sScrSrgb, (unsigned) bytes, f565 ? "565" : "RGBA")) return;
     SendAll(fd, (const char *) sScrOut, bytes);
 }
 
@@ -1746,7 +1775,7 @@ static bool HandleCommand(int fd, const std::string &line) {
     for (auto &ch : cmd) ch = (char) toupper((unsigned char) ch);
 
     if (cmd == "PING") SendStr(fd, "OK MINIGECKOU 7\n");
-    else if (cmd == "VERSION") SendStr(fd, "OK MINIGECKOU 7 v0.8.0\n");
+    else if (cmd == "VERSION") SendStr(fd, "OK MINIGECKOU 7 v0.8.1\n");
     else if (cmd == "HELP") CmdHelp(fd);
     else if (cmd == "QUIT") { SendStr(fd, "OK BYE\n"); return false; }
     else if (cmd == "READ32") CmdRead(fd, a, 32);
@@ -1844,6 +1873,8 @@ static void ServerLoop() {
 
         int client = accept(listenFd, nullptr, nullptr);
         if (client < 0) continue;
+        int sndBuf = 0x40000;   // v0.8.1: bigger send buffer = faster pictures/dumps (ignored if not allowed)
+        setsockopt(client, SOL_SOCKET, SO_SNDBUF, &sndBuf, sizeof(sndBuf));
 
         Conn c{client, std::string()};
         std::string line;
