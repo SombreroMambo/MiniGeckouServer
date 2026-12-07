@@ -1,0 +1,9 @@
+MIYABI v19.3 + MiniGeckoUServer v0.8.1 - Live Screen sharper and faster
+ * Sizes up to 854x480 (default 640x360).
+ * Pixels are averaged when shrinking (less jagged), and the shrinking now happens outside the
+   game, so the game stutters less.
+ * "Fast colors" (on): half the data = about twice as fast. Untick for perfect colors.
+ * "Non-stop" (on): next picture is asked right after the last one = least delay.
+ * One open connection for the pictures instead of a new one each time.
+ * "Screenshot (full size)": one 1280x720 picture in full colors, saved as PNG.
+Not tested on the Wii U yet.

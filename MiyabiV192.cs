@@ -783,10 +783,12 @@ namespace Mambo
 
         private PictureBox picLtScr;
         private ComboBox cmbLtScrTarget, cmbLtScrSize;
+        private CheckBox chkLtScrFast, chkLtScrNonstop;
+        private TcpClient ltScrClient;
         private NumericUpDown numLtScrMs;
         private Label lblLtScr;
         private System.Windows.Forms.Timer ltScrTimer;
-        private bool ltScrBusy;
+        private bool ltScrBusy, ltScrNew;
         private int ltScrFrames;
         private DateTime ltScrFpsStart;
 
@@ -795,22 +797,31 @@ namespace Mambo
             var page = new TabPage("Live Screen");
             var bar = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true, Padding = new Padding(4) };
             AddButton(bar, "Start", 60, async delegate { await RunSafeAsync(LtScrStartAsync); }, "Shows the Wii U picture here (needs plugin v0.8.0).");
-            AddButton(bar, "Stop", 50, delegate { ltScrTimer.Stop(); lblLtScr.Text = "Stopped."; }, "Stops the picture.");
+            AddButton(bar, "Stop", 50, delegate { ltScrTimer.Stop(); LtScrClose(); lblLtScr.Text = "Stopped."; }, "Stops the picture.");
             AddButton(bar, "One picture", 85, async delegate { await RunSafeAsync(delegate { return LtScrGrabAsync(true); }); }, "Gets one picture.");
+            AddButton(bar, "Screenshot (full size)", 145, async delegate { await RunSafeAsync(LtScrScreenshotAsync); },
+                "Gets ONE picture in the real size of the game (1280x720), in full colors, and asks where to save it as PNG. Takes a few seconds. Needs plugin v0.8.1.");
             AddButton(bar, "Save PNG...", 85, LtScrSave, "Saves the picture you see now.");
             cmbLtScrTarget = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 90 };
             cmbLtScrTarget.Items.AddRange(new object[] { "TV", "GamePad" });
             cmbLtScrTarget.SelectedIndex = 0;
             bar.Controls.Add(cmbLtScrTarget);
             cmbLtScrSize = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 90 };
-            cmbLtScrSize.Items.AddRange(new object[] { "320x180", "400x225", "480x270", "214x120" });
-            cmbLtScrSize.SelectedIndex = 0;
+            cmbLtScrSize.Items.AddRange(new object[] { "214x120", "320x180", "427x240", "480x270", "640x360", "854x480" });
+            cmbLtScrSize.SelectedIndex = 4;
             Tip(cmbLtScrSize, "Bigger = sharper but slower (and the game may stutter a little).");
             bar.Controls.Add(cmbLtScrSize);
             bar.Controls.Add(NewLabel("Every (ms):"));
-            numLtScrMs = new NumericUpDown { Minimum = 50, Maximum = 5000, Value = 200, Increment = 50, Width = 65 };
+            numLtScrMs = new NumericUpDown { Minimum = 20, Maximum = 5000, Value = 100, Increment = 20, Width = 65 };
+            numLtScrMs.ValueChanged += delegate { ltScrTimer.Interval = (int)numLtScrMs.Value; };
             bar.Controls.Add(numLtScrMs);
-            lblLtScr = NewLabel("EXPERIMENTAL. Save your game first. Needs MiniGeckoUServer v0.8.0.");
+            chkLtScrNonstop = new CheckBox { Text = "Non-stop", Checked = true, AutoSize = true, Padding = new Padding(4, 6, 0, 0) };
+            Tip(chkLtScrNonstop, "Asks for the next picture right after the last one arrived (least delay). Off = wait 'Every (ms)' between pictures.");
+            bar.Controls.Add(chkLtScrNonstop);
+            chkLtScrFast = new CheckBox { Text = "Fast colors", Checked = true, AutoSize = true, Padding = new Padding(4, 6, 0, 0) };
+            Tip(chkLtScrFast, "Sends half the data (65,000 colors instead of 16 million) = about twice as fast. Untick for perfect colors. Needs plugin v0.8.1.");
+            bar.Controls.Add(chkLtScrFast);
+            lblLtScr = NewLabel("EXPERIMENTAL. Needs MiniGeckoUServer v0.8.0 (v0.8.1 for sharper/faster).");
             bar.Controls.Add(lblLtScr);
 
             var help = new Label
@@ -841,6 +852,8 @@ namespace Mambo
                 lblLtScr.Text = "Needs MiniGeckoUServer v0.8.0 or newer (you have " + (ver.Length > 0 ? ver : "an older one") + ").";
                 return;
             }
+            ltScrNew = LtPluginAtLeast(ver, 0, 8, 1);
+            if (!ltScrNew) Log("Live Screen: plugin " + ver + " works, but v0.8.1 is sharper and faster (sizes above 480x270, Fast colors, screenshots).");
             ltScrFrames = 0;
             ltScrFpsStart = DateTime.Now;
             ltScrTimer.Interval = (int)numLtScrMs.Value;
@@ -855,10 +868,8 @@ namespace Mambo
             try
             {
                 string[] wh = Convert.ToString(cmbLtScrSize.SelectedItem).Split('x');
-                string cmd = "SCREEN " + (cmbLtScrTarget.SelectedIndex == 1 ? "DRC" : "TV") + " " + wh[0] + " " + wh[1];
-                string ip = txtIp.Text.Trim();
-                int port = (int)numPort.Value;
-                var frame = await Task.Run(delegate { return LtScrFetch(ip, port, cmd); });
+                string cmd = "SCREEN " + (cmbLtScrTarget.SelectedIndex == 1 ? "DRC" : "TV") + " " + wh[0] + " " + wh[1] + (ltScrNew && chkLtScrFast.Checked ? " 565" : "");
+                var frame = await LtScrRequestAsync(cmd);
                 Image old = picLtScr.Image;
                 picLtScr.Image = frame.Item1;
                 if (old != null) old.Dispose();
@@ -871,17 +882,92 @@ namespace Mambo
                 if (throwErrors) throw;
                 lblLtScr.Text = "Picture failed: " + ex.Message + (ltScrTimer.Enabled ? " (still trying)" : "");
             }
-            finally { ltScrBusy = false; }
+            finally
+            {
+                ltScrBusy = false;
+                // Non-stop: ask for the next picture right away (the timer then only works as a backup).
+                if (ltScrTimer.Enabled && chkLtScrNonstop.Checked && !throwErrors)
+                {
+                    ltScrTimer.Stop();
+                    ltScrTimer.Interval = 15;
+                    ltScrTimer.Start();
+                }
+                else if (ltScrTimer.Enabled && ltScrTimer.Interval != (int)numLtScrMs.Value) ltScrTimer.Interval = (int)numLtScrMs.Value;
+            }
         }
 
-        private static Tuple<Bitmap, string> LtScrFetch(string ip, int port, string cmd)
+        private void LtScrClose()
         {
-            using (var client = new TcpClient())
+            try { if (ltScrClient != null) ltScrClient.Close(); } catch { }
+            ltScrClient = null;
+        }
+
+        // Keeps one connection open for the pictures (no new connection per picture = less delay).
+        // The plugin closes it when another MIYABI command comes in; then we simply connect again.
+        private async Task<Tuple<Bitmap, string>> LtScrRequestAsync(string cmd)
+        {
+            string ip = txtIp.Text.Trim();
+            int port = (int)numPort.Value;
+            for (int attempt = 0; attempt < 2; attempt++)
             {
-                if (!client.ConnectAsync(ip, port).Wait(3000)) throw new TimeoutException("Connect timeout.");
-                client.ReceiveTimeout = 4000;
-                client.SendTimeout = 3000;
-                using (NetworkStream s = client.GetStream())
+                TcpClient c = ltScrClient;
+                bool fresh = false;
+                if (c == null || !c.Connected)
+                {
+                    LtScrClose();
+                    c = new TcpClient { NoDelay = true, ReceiveBufferSize = 1 << 20 };
+                    var t = c.ConnectAsync(ip, port);
+                    if (await Task.WhenAny(t, Task.Delay(3000)) != t) { try { c.Close(); } catch { } throw new TimeoutException("Connect timeout."); }
+                    await t;
+                    c.ReceiveTimeout = 6000;
+                    c.SendTimeout = 3000;
+                    ltScrClient = c;
+                    fresh = true;
+                }
+                try
+                {
+                    TcpClient cc = c;
+                    return await Task.Run(delegate { return LtScrFetch(cc, cmd); });
+                }
+                catch (Exception) when (!fresh)
+                {
+                    LtScrClose();   // old connection was closed by the plugin: try once with a new one
+                }
+                catch
+                {
+                    LtScrClose();
+                    throw;
+                }
+            }
+            throw new IOException("No connection.");
+        }
+
+        private async Task LtScrScreenshotAsync()
+        {
+            if (!memoryConnected) throw new InvalidOperationException("Connect to the Wii U first.");
+            bool wasOn = ltScrTimer.Enabled;
+            ltScrTimer.Stop();
+            for (int i = 0; i < 100 && ltScrBusy; i++) await Task.Delay(20);
+            ltScrBusy = true;
+            try
+            {
+                lblLtScr.Text = "Getting a full-size picture (a few seconds)...";
+                var frame = await LtScrRequestAsync("SCREEN " + (cmbLtScrTarget.SelectedIndex == 1 ? "DRC" : "TV") + " 1920 1080");
+                Image old = picLtScr.Image;
+                picLtScr.Image = frame.Item1;
+                if (old != null) old.Dispose();
+                lblLtScr.Text = frame.Item2;
+                if (frame.Item1.Width <= 480) lblLtScr.Text += "  (small: install plugin v0.8.1 for full size)";
+            }
+            finally { ltScrBusy = false; }
+            LtScrSave();
+            if (wasOn) ltScrTimer.Start();
+        }
+
+        private static Tuple<Bitmap, string> LtScrFetch(TcpClient client, string cmd)
+        {
+            {
+                NetworkStream s = client.GetStream();
                 {
                     byte[] req = Encoding.ASCII.GetBytes(cmd + "\n");
                     s.Write(req, 0, req.Length);
@@ -902,7 +988,8 @@ namespace Mambo
                     int w = int.Parse(p[2], CultureInfo.InvariantCulture), hh = int.Parse(p[3], CultureInfo.InvariantCulture);
                     int srcW = int.Parse(p[4], CultureInfo.InvariantCulture), srcH = int.Parse(p[5], CultureInfo.InvariantCulture);
                     int bytes = int.Parse(p[7], CultureInfo.InvariantCulture);
-                    if (w <= 0 || hh <= 0 || bytes != w * hh * 4) throw new IOException("Bad picture size.");
+                    bool f565 = p.Length > 8 && p[8] == "565";
+                    if (w <= 0 || hh <= 0 || bytes != w * hh * (f565 ? 2 : 4)) throw new IOException("Bad picture size.");
                     var data = new byte[bytes];
                     int got = 0;
                     while (got < bytes)
@@ -911,13 +998,31 @@ namespace Mambo
                         if (n <= 0) throw new IOException("Picture cut off.");
                         got += n;
                     }
-                    // Wii U gives R G B A per pixel; Windows wants B G R A.
-                    for (int i = 0; i < bytes; i += 4) { byte r = data[i]; data[i] = data[i + 2]; data[i + 2] = r; data[i + 3] = 255; }
+                    if (f565)
+                    {
+                        // 2 bytes per pixel, big endian RRRRRGGG GGGBBBBB -> B G R A
+                        var full = new byte[w * hh * 4];
+                        for (int i = 0, o = 0; i < bytes; i += 2, o += 4)
+                        {
+                            int v = (data[i] << 8) | data[i + 1];
+                            int r5 = v >> 11, g6 = (v >> 5) & 63, b5 = v & 31;
+                            full[o] = (byte)((b5 << 3) | (b5 >> 2));
+                            full[o + 1] = (byte)((g6 << 2) | (g6 >> 4));
+                            full[o + 2] = (byte)((r5 << 3) | (r5 >> 2));
+                            full[o + 3] = 255;
+                        }
+                        data = full;
+                    }
+                    else
+                    {
+                        // Wii U gives R G B A per pixel; Windows wants B G R A.
+                        for (int i = 0; i < bytes; i += 4) { byte r = data[i]; data[i] = data[i + 2]; data[i + 2] = r; data[i + 3] = 255; }
+                    }
                     var bmp = new Bitmap(w, hh, PixelFormat.Format32bppArgb);
                     BitmapData bd = bmp.LockBits(new Rectangle(0, 0, w, hh), ImageLockMode.WriteOnly, PixelFormat.Format32bppArgb);
                     for (int y = 0; y < hh; y++) Marshal.Copy(data, y * w * 4, bd.Scan0 + y * bd.Stride, w * 4);
                     bmp.UnlockBits(bd);
-                    return Tuple.Create(bmp, "Picture " + w + "x" + hh + " (Wii U " + srcW + "x" + srcH + ")");
+                    return Tuple.Create(bmp, "Picture " + w + "x" + hh + (f565 ? " fast colors" : "") + " (Wii U " + srcW + "x" + srcH + ")");
                 }
             }
         }
