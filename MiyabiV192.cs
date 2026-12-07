@@ -827,7 +827,8 @@ namespace Mambo
         private NumericUpDown numLtScrMs;
         private Label lblLtScr;
         private System.Windows.Forms.Timer ltScrTimer;
-        private bool ltScrBusy, ltScrNew;
+        private bool ltScrBusy, ltScrNew, ltScrJpg;
+        private ComboBox cmbLtScrFormat;
         private int ltScrFrames;
         private DateTime ltScrFpsStart;
 
@@ -857,9 +858,12 @@ namespace Mambo
             chkLtScrNonstop = new CheckBox { Text = "Non-stop", Checked = true, AutoSize = true, Padding = new Padding(4, 6, 0, 0) };
             Tip(chkLtScrNonstop, "Asks for the next picture right after the last one arrived (least delay). Off = wait 'Every (ms)' between pictures.");
             bar.Controls.Add(chkLtScrNonstop);
-            chkLtScrFast = new CheckBox { Text = "Fast colors", Checked = true, AutoSize = true, Padding = new Padding(4, 6, 0, 0) };
-            Tip(chkLtScrFast, "Sends half the data (65,000 colors instead of 16 million) = about twice as fast. Untick for perfect colors. Needs plugin v0.8.1.");
-            bar.Controls.Add(chkLtScrFast);
+            chkLtScrFast = new CheckBox { Text = "Fast colors", Checked = true, Visible = false };
+            cmbLtScrFormat = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 150 };
+            cmbLtScrFormat.Items.AddRange(new object[] { "JPEG (least delay)", "Fast colors", "Full colors" });
+            cmbLtScrFormat.SelectedIndex = 0;
+            Tip(cmbLtScrFormat, "v19.6: JPEG = the Wii U packs the picture ~10x smaller (needs plugin v0.8.2) = much less delay. Fast colors = half size (v0.8.1). Full colors = biggest, slowest.");
+            bar.Controls.Add(cmbLtScrFormat);
             cmbLtScrBright = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 110 };
             cmbLtScrBright.Items.AddRange(new object[] { "Bright: Auto", "Bright: On", "Bright: Off" });
             cmbLtScrBright.SelectedIndex = 1;
@@ -897,6 +901,8 @@ namespace Mambo
                 return;
             }
             ltScrNew = LtPluginAtLeast(ver, 0, 8, 1);
+            ltScrJpg = LtPluginAtLeast(ver, 0, 8, 2);
+            if (!ltScrJpg && cmbLtScrFormat.SelectedIndex == 0) Log("Live Screen: JPEG needs plugin v0.8.2 (you have " + ver + "), using Fast colors for now.");
             if (!ltScrNew) Log("Live Screen: plugin " + ver + " works, but v0.8.1 is sharper and faster (sizes above 480x270, Fast colors, screenshots).");
             ltScrFrames = 0;
             ltScrFpsStart = DateTime.Now;
@@ -912,12 +918,19 @@ namespace Mambo
             try
             {
                 string[] wh = Convert.ToString(cmbLtScrSize.SelectedItem).Split('x');
-                string cmd = "SCREEN " + (cmbLtScrTarget.SelectedIndex == 1 ? "DRC" : "TV") + " " + wh[0] + " " + wh[1] + (ltScrNew && chkLtScrFast.Checked ? " 565" : "");
+                int fsel = cmbLtScrFormat.SelectedIndex;
+                if (fsel == 0 && !ltScrJpg) fsel = 1;
+                string fmtArg = "";
+                if (fsel == 0) fmtArg = " JPG 60" + (cmbLtScrBright.SelectedIndex == 1 ? " G" : " N");
+                else if (fsel == 1 && ltScrNew) fmtArg = " 565";
+                string cmd = "SCREEN " + (cmbLtScrTarget.SelectedIndex == 1 ? "DRC" : "TV") + " " + wh[0] + " " + wh[1] + fmtArg;
+                var watch = System.Diagnostics.Stopwatch.StartNew();
                 var frame = await LtScrRequestAsync(cmd);
                 Image old = picLtScr.Image;
                 picLtScr.Image = frame.Item1;
                 if (old != null) old.Dispose();
                 ltScrFrames++;
+                frame = Tuple.Create(frame.Item1, frame.Item2 + ", total " + watch.ElapsedMilliseconds + " ms");
                 double sec = (DateTime.Now - ltScrFpsStart).TotalSeconds;
                 lblLtScr.Text = frame.Item2 + (sec > 1 ? "   " + (ltScrFrames / sec).ToString("0.0", CultureInfo.InvariantCulture) + " pictures/s" : "");
             }
@@ -1051,7 +1064,10 @@ namespace Mambo
                     int srcW = int.Parse(p[4], CultureInfo.InvariantCulture), srcH = int.Parse(p[5], CultureInfo.InvariantCulture);
                     int bytes = int.Parse(p[7], CultureInfo.InvariantCulture);
                     bool f565 = p.Length > 8 && p[8] == "565";
-                    if (w <= 0 || hh <= 0 || bytes != w * hh * (f565 ? 2 : 4)) throw new IOException("Bad picture size.");
+                    bool fjpg = p.Length > 8 && p[8] == "JPG";
+                    string wiiMs = p.Length > 9 ? p[9] : "";
+                    bool gammaDone = p.Length > 10 && p[10] == "G";
+                    if (w <= 0 || hh <= 0 || bytes <= 0 || bytes > 64 * 1024 * 1024 || (!fjpg && bytes != w * hh * (f565 ? 2 : 4))) throw new IOException("Bad picture size.");
                     var data = new byte[bytes];
                     int got = 0;
                     while (got < bytes)
@@ -1059,6 +1075,30 @@ namespace Mambo
                         int n = s.Read(data, got, bytes - got);
                         if (n <= 0) throw new IOException("Picture cut off.");
                         got += n;
+                    }
+                    string info = "Picture " + w + "x" + hh + (fjpg ? " JPEG " + (bytes / 1024) + " KB" : f565 ? " fast colors" : "") + " (Wii U " + srcW + "x" + srcH + (wiiMs.Length > 0 ? ", Wii U " + wiiMs + " ms" : "") + ")";
+                    if (fjpg)
+                    {
+                        Bitmap jb;
+                        using (var ms = new MemoryStream(data))
+                        using (Image img = Image.FromStream(ms))
+                            jb = new Bitmap(img.Width, img.Height, PixelFormat.Format32bppArgb);
+                        using (var ms2 = new MemoryStream(data))
+                        using (Image img2 = Image.FromStream(ms2))
+                        using (Graphics gr = Graphics.FromImage(jb)) gr.DrawImage(img2, 0, 0, img2.Width, img2.Height);
+                        bool wantG = !gammaDone && (bright == 1 || (bright == 0 && p.Length > 6 && p[6] == "1"));
+                        if (wantG)
+                        {
+                            byte[] g = LtScrGammaTable();
+                            BitmapData jd = jb.LockBits(new Rectangle(0, 0, jb.Width, jb.Height), ImageLockMode.ReadWrite, PixelFormat.Format32bppArgb);
+                            int len = jd.Stride * jb.Height;
+                            var buf = new byte[len];
+                            Marshal.Copy(jd.Scan0, buf, 0, len);
+                            for (int i = 0; i + 3 < len; i += 4) { buf[i] = g[buf[i]]; buf[i + 1] = g[buf[i + 1]]; buf[i + 2] = g[buf[i + 2]]; }
+                            Marshal.Copy(buf, 0, jd.Scan0, len);
+                            jb.UnlockBits(jd);
+                        }
+                        return Tuple.Create(jb, info);
                     }
                     if (f565)
                     {
@@ -1091,7 +1131,7 @@ namespace Mambo
                     BitmapData bd = bmp.LockBits(new Rectangle(0, 0, w, hh), ImageLockMode.WriteOnly, PixelFormat.Format32bppArgb);
                     for (int y = 0; y < hh; y++) Marshal.Copy(data, y * w * 4, bd.Scan0 + y * bd.Stride, w * 4);
                     bmp.UnlockBits(bd);
-                    return Tuple.Create(bmp, "Picture " + w + "x" + hh + (f565 ? " fast colors" : "") + " (Wii U " + srcW + "x" + srcH + ")");
+                    return Tuple.Create(bmp, info);
                 }
             }
         }

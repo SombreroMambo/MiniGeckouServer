@@ -1,0 +1,6 @@
+MIYABI v19.6 + MiniGeckoUServer v0.8.2
+ * Live Screen: new format "JPEG (least delay)" (default). The Wii U packs each picture as a JPEG, about 10x smaller,
+   so much less waiting over Wi-Fi. Fast colors / Full colors still there.
+ * The label shows how long the Wii U needed and the total time per picture.
+ * JPEG writer: TooJpeg by Stephan Brumme (zlib license).
+Not tested on the Wii U yet.
