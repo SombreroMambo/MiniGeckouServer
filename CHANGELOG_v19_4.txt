@@ -1,0 +1,3 @@
+MIYABI v19.4
+ * Group Finder: lines whose pointer is empty right now (part of the game not loaded) are left out
+   instead of stopping everything. Not tested on the Wii U yet.

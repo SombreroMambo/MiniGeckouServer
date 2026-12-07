@@ -102,7 +102,32 @@ namespace Mambo
             if (missing.Count > 0)
             {
                 List<uint?> res = await ChtResolveManyAsync(missing.Select(delegate (int i) { return ltGfLines[i].AddressText; }).ToList());
-                if (res.Any(delegate (uint? a) { return !a.HasValue; })) throw new InvalidOperationException("Some pointers don't point anywhere right now. Load into the game first.");
+                // v19.4: lines whose pointer is empty right now (setting not loaded) are left out instead of stopping.
+                var drop = new HashSet<int>();
+                for (int k = 0; k < missing.Count; k++) if (!res[k].HasValue) drop.Add(missing[k]);
+                if (drop.Count == ltGfLines.Count) throw new InvalidOperationException("None of the pointers point anywhere right now. Load into the game first.");
+                if (drop.Count > 0)
+                {
+                    txtLtGfLog.Clear();
+                    LtGfSay("Left out " + drop.Count + " lines: their pointer is empty right now (that part of the game isn't loaded). That's normal.");
+                    var keepLines = new List<ChtLine>();
+                    var keepNormal = new List<uint>();
+                    var keepMissing = new List<int>();
+                    var keepRes = new List<uint?>();
+                    var newIndex = new Dictionary<int, int>();
+                    for (int i = 0; i < ltGfLines.Count; i++)
+                    {
+                        if (drop.Contains(i)) continue;
+                        newIndex[i] = keepLines.Count;
+                        keepLines.Add(ltGfLines[i]);
+                        keepNormal.Add(ltGfNormal[i]);
+                    }
+                    for (int k = 0; k < missing.Count; k++) if (!drop.Contains(missing[k])) { keepMissing.Add(newIndex[missing[k]]); keepRes.Add(res[k]); }
+                    ltGfLines = keepLines;
+                    ltGfNormal = keepNormal.ToArray();
+                    missing = keepMissing;
+                    res = keepRes;
+                }
                 Dictionary<uint, uint> now = await CodeReadWordsAsync(res.Select(delegate (uint? a) { return a.Value; }));
                 var sb = new StringBuilder();
                 for (int k = 0; k < missing.Count; k++)
@@ -120,7 +145,6 @@ namespace Mambo
             ltGfCand = Enumerable.Range(0, ltGfLines.Count).ToList();
             ltGfUndo.Clear();
             ltGfRound = 0;
-            txtLtGfLog.Clear();
             LtGfSay("Start: " + ltGfLines.Count + " lines.");
             await LtGfNextRoundAsync();
         }
@@ -131,8 +155,22 @@ namespace Mambo
             var lines = new List<ChtLine>();
             for (int i = 0; i < ltGfLines.Count; i++)
                 lines.Add(new ChtLine { AddressText = ltGfLines[i].AddressText, Value = set.Contains(i) ? ltGfLines[i].Value : ltGfNormal[i] });
-            int w = await ChtWriteLinesAsync(lines, true);
-            if (w < 0) throw new InvalidOperationException("A pointer isn't valid right now (loading screen?). Nothing was written. Try the same round again with Undo answer + answer.");
+            // v19.4: write what can be written; lines whose pointer is empty right now are skipped (and reported).
+            List<uint?> res = await ChtResolveManyAsync(lines.Select(delegate (ChtLine x) { return x.AddressText; }).ToList());
+            var where = new List<KeyValuePair<uint, uint>>();
+            int skipped = 0;
+            for (int i = 0; i < lines.Count; i++) { if (res[i].HasValue) where.Add(new KeyValuePair<uint, uint>(res[i].Value, lines[i].Value)); else skipped++; }
+            if (where.Count == 0) throw new InvalidOperationException("No pointer is valid right now (loading screen?). Nothing was written.");
+            Dictionary<uint, uint> now = await CodeReadWordsAsync(where.Select(delegate (KeyValuePair<uint, uint> p) { return p.Key; }));
+            int written = 0;
+            foreach (var p in where)
+            {
+                uint cur;
+                if (now.TryGetValue(p.Key, out cur) && cur == p.Value) continue;
+                await AtWrite32Async(p.Key, p.Value);
+                written++;
+            }
+            if (skipped > 0) LtGfSay("  (" + skipped + " lines skipped: pointer empty right now)");
         }
 
         private string LtGfRange(List<int> idx)
