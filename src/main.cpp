@@ -55,6 +55,7 @@
 //   (syscall 0x4B) is an empty stub, so the CPU breakpoint was never switched on. The plugin now puts
 //   its own small kernel function in that slot (and in 0x4C for code breakpoints) while it is loaded.
 //   (Same idea as the wiiu-env gdbstub plugin.)
+//   v0.8.2: SCREEN ... JPG (JPEG on the Wii U = ~10x less data), G = brighten on the Wii U, time in the reply.
 //   v0.8.1: SCREEN up to full size (screenshots), 565 mode (half the data), averaged shrinking in the server thread.
 //   v0.8.0: SCREEN [TV|DRC] [W] [H] -> small live picture of the TV / GamePad (for MIYABI's Live Screen tab).
 //   v0.7.2: code breakpoint (X) now uses a trap instruction + PROGRAM exception (IABR crashed).
@@ -94,6 +95,7 @@
 #include <atomic>
 #include <cctype>
 #include <cmath>
+#include "toojpeg.h"
 #include <cstdarg>
 #include <cstdint>
 #include <cstdio>
@@ -105,7 +107,7 @@
 
 WUPS_PLUGIN_NAME("MiniGeckou Server");
 WUPS_PLUGIN_DESCRIPTION("MiniGeckou memory server for MIYABI (port 7333) - v6, breakpoints, copy, buttons");
-WUPS_PLUGIN_VERSION("v0.8.1");
+WUPS_PLUGIN_VERSION("v0.8.2");
 WUPS_PLUGIN_AUTHOR("MiniGeckou");
 WUPS_PLUGIN_LICENSE("MIT");
 
@@ -1634,16 +1636,56 @@ static void CmdBpHits(int fd) {
 }
 
 
-// SCREEN [TV|DRC] [W] [H] [RGBA|565] -> "OK SCREEN w h srcW srcH srgb bytes fmt\n" + picture
-//   RGBA: w*h*4 bytes (R,G,B,A).  565: w*h*2 bytes (big endian RRRRRGGGGGGBBBBB), half the size = faster.
-//   Shrinking averages the pixels (sharper looking than v0.8.0) and runs here, not in the game thread.
+// SCREEN [TV|DRC] [W] [H] [RGBA|565|JPG] [quality] [G] -> "OK SCREEN w h srcW srcH srgb bytes fmt ms\n" + picture
+//   RGBA: w*h*4 bytes (R,G,B,A).  565: w*h*2 bytes (big endian).  JPG (v0.8.2): a JPEG file, about 10x smaller = much less delay.
+//   G (v0.8.2): brighten (linear -> sRGB) on the Wii U before sending.  ms = time the Wii U needed (capture + shrink + JPEG).
+//   Shrinking averages the pixels and runs here, not in the game thread.
+static uint8_t *sJpgBuf = nullptr, *sJpgRgb = nullptr;
+static uint32_t sJpgBufSize = 0, sJpgRgbSize = 0, sJpgLen = 0;
+static bool sJpgFull = false;
+static void JpgPut(unsigned char b) {
+    if (sJpgLen < sJpgBufSize) sJpgBuf[sJpgLen++] = b;
+    else sJpgFull = true;
+}
+static uint8_t sGammaLut[256];
+static bool sGammaReady = false;
+static void ScrGammaPrep() {
+    if (sGammaReady) return;
+    for (int i = 0; i < 256; i++) {
+        double c = i / 255.0;
+        double v = c <= 0.0031308 ? 12.92 * c : 1.055 * pow(c, 1.0 / 2.4) - 0.055;
+        int o = (int) (v * 255.0 + 0.5);
+        sGammaLut[i] = (uint8_t) (o < 0 ? 0 : (o > 255 ? 255 : o));
+    }
+    sGammaReady = true;
+}
+static bool ScrEnsure(uint8_t *&buf, uint32_t &size, uint32_t need) {
+    if (need <= size && buf) return true;
+    if (buf) MEMFreeToMappedMemory(buf);
+    buf = (uint8_t *) MEMAllocFromMappedMemoryEx(need, 0x40);
+    size = buf ? need : 0;
+    return buf != nullptr;
+}
+
+static void ScrFreeJpg() {
+    if (sJpgBuf) MEMFreeToMappedMemory(sJpgBuf);
+    if (sJpgRgb) MEMFreeToMappedMemory(sJpgRgb);
+    sJpgBuf = sJpgRgb = nullptr;
+    sJpgBufSize = sJpgRgbSize = 0;
+}
+
 static void CmdScreen(int fd, const std::vector<std::string> &a) {
+    OSTime t0 = OSGetTime();
     int target = 1;
     uint32_t w = 320, h = 180;
-    bool f565 = false;
+    int fmt = 0;   // 0 RGBA, 1 565, 2 JPG
+    int quality = 60;
+    bool gamma = false;
     if (a.size() > 1) { std::string t = a[1]; for (auto &ch : t) ch = (char) toupper((unsigned char) ch); if (t == "DRC" || t == "GAMEPAD") target = 2; }
     if (a.size() > 3) { w = (uint32_t) strtoul(a[2].c_str(), nullptr, 10); h = (uint32_t) strtoul(a[3].c_str(), nullptr, 10); }
-    if (a.size() > 4 && a[4] == "565") f565 = true;
+    if (a.size() > 4) { if (a[4] == "565") fmt = 1; else if (a[4] == "JPG") fmt = 2; }
+    if (a.size() > 5) { quality = atoi(a[5].c_str()); if (quality < 10) quality = 10; if (quality > 95) quality = 95; }
+    if (a.size() > 6 && a[6] == "G") gamma = true;
     if (w < 16) w = 16;
     if (h < 9) h = 9;
     if (w > SCR_MAX_W) w = SCR_MAX_W;
@@ -1660,14 +1702,11 @@ static void CmdScreen(int fd, const std::vector<std::string> &a) {
     uint32_t sw = sScrSrcW, sh = sScrSrcH;
     if (w > sw) w = sw;
     if (h > sh) h = sh;
-    uint32_t bpp = f565 ? 2 : 4;
-    uint32_t bytes = w * h * bpp;
-    if (bytes > sScrOutSize) {
-        if (sScrOut) MEMFreeToMappedMemory(sScrOut);
-        sScrOut = (uint8_t *) MEMAllocFromMappedMemoryEx(bytes, 0x40);
-        sScrOutSize = sScrOut ? bytes : 0;
-    }
-    if (!sScrOut) { SendStr(fd, "ERR SCREEN no memory\n"); return; }
+    if (gamma) ScrGammaPrep();
+    uint32_t bpp = fmt == 1 ? 2 : (fmt == 2 ? 3 : 4);
+    uint8_t *dst;
+    if (fmt == 2) { if (!ScrEnsure(sJpgRgb, sJpgRgbSize, w * h * 3)) { SendStr(fd, "ERR SCREEN no memory\n"); return; } dst = sJpgRgb; }
+    else { if (!ScrEnsure(sScrOut, sScrOutSize, w * h * bpp)) { SendStr(fd, "ERR SCREEN no memory\n"); return; } dst = sScrOut; }
     const uint32_t *in = (const uint32_t *) sScrCopy.image;
     uint32_t pitch = sScrCopy.pitch;
     // Average up to 4x4 source pixels per output pixel.
@@ -1689,13 +1728,28 @@ static void CmdScreen(int fd, const std::vector<std::string> &a) {
                 }
             }
             rr /= n; gg /= n; bb /= n;
+            if (gamma) { rr = sGammaLut[rr]; gg = sGammaLut[gg]; bb = sGammaLut[bb]; }
             size_t o = (size_t) y * w + x;
-            if (f565) ((uint16_t *) sScrOut)[o] = (uint16_t) (((rr >> 3) << 11) | ((gg >> 2) << 5) | (bb >> 3));
-            else ((uint32_t *) sScrOut)[o] = (rr << 24) | (gg << 16) | (bb << 8) | 0xFF;
+            if (fmt == 1) ((uint16_t *) dst)[o] = (uint16_t) (((rr >> 3) << 11) | ((gg >> 2) << 5) | (bb >> 3));
+            else if (fmt == 2) { dst[o * 3] = (uint8_t) rr; dst[o * 3 + 1] = (uint8_t) gg; dst[o * 3 + 2] = (uint8_t) bb; }
+            else ((uint32_t *) dst)[o] = (rr << 24) | (gg << 16) | (bb << 8) | 0xFF;
         }
     }
-    if (!SendF(fd, "OK SCREEN %u %u %u %u %u %u %s\n", (unsigned) w, (unsigned) h, (unsigned) sw, (unsigned) sh, (unsigned) sScrSrgb, (unsigned) bytes, f565 ? "565" : "RGBA")) return;
-    SendAll(fd, (const char *) sScrOut, bytes);
+    const uint8_t *sendPtr = dst;
+    uint32_t bytes = w * h * bpp;
+    if (fmt == 2) {
+        if (!ScrEnsure(sJpgBuf, sJpgBufSize, w * h * 3 + 4096)) { SendStr(fd, "ERR SCREEN no memory\n"); return; }
+        sJpgLen = 0;
+        sJpgFull = false;
+        bool ok = TooJpeg::writeJpeg(JpgPut, sJpgRgb, (unsigned short) w, (unsigned short) h, true, (unsigned char) quality, true, nullptr);
+        if (!ok || sJpgFull) { SendStr(fd, "ERR SCREEN JPEG failed\n"); return; }
+        sendPtr = sJpgBuf;
+        bytes = sJpgLen;
+    }
+    unsigned ms = (unsigned) OSTicksToMilliseconds(OSGetTime() - t0);
+    const char *fname = fmt == 1 ? "565" : (fmt == 2 ? "JPG" : "RGBA");
+    if (!SendF(fd, "OK SCREEN %u %u %u %u %u %u %s %u%s\n", (unsigned) w, (unsigned) h, (unsigned) sw, (unsigned) sh, (unsigned) sScrSrgb, (unsigned) bytes, fname, ms, gamma ? " G" : "")) return;
+    SendAll(fd, (const char *) sendPtr, bytes);
 }
 
 // TITLEINFO -> OK TITLEINFO <titleid> PRODUCT=<code> NAME=<english name>
@@ -1775,7 +1829,7 @@ static bool HandleCommand(int fd, const std::string &line) {
     for (auto &ch : cmd) ch = (char) toupper((unsigned char) ch);
 
     if (cmd == "PING") SendStr(fd, "OK MINIGECKOU 7\n");
-    else if (cmd == "VERSION") SendStr(fd, "OK MINIGECKOU 7 v0.8.1\n");
+    else if (cmd == "VERSION") SendStr(fd, "OK MINIGECKOU 7 v0.8.2\n");
     else if (cmd == "HELP") CmdHelp(fd);
     else if (cmd == "QUIT") { SendStr(fd, "OK BYE\n"); return false; }
     else if (cmd == "READ32") CmdRead(fd, a, 32);
@@ -1916,6 +1970,7 @@ INITIALIZE_PLUGIN() {
 
 DEINITIALIZE_PLUGIN() {
     ScrFreeCopy();
+    ScrFreeJpg();
     // The syscall table must not point into a plugin that is gone.
     BpUninstall();
     RestoreBreakpointSyscalls();
@@ -1938,6 +1993,7 @@ ON_APPLICATION_REQUESTS_EXIT() {
 
 ON_APPLICATION_ENDS() {
     ScrFreeCopy();
+    ScrFreeJpg();
     BpUninstall();
     StopServer();
 }
