@@ -822,6 +822,7 @@ namespace Mambo
         private PictureBox picLtScr;
         private ComboBox cmbLtScrTarget, cmbLtScrSize;
         private CheckBox chkLtScrFast, chkLtScrNonstop;
+        private ComboBox cmbLtScrBright;
         private TcpClient ltScrClient;
         private NumericUpDown numLtScrMs;
         private Label lblLtScr;
@@ -859,6 +860,11 @@ namespace Mambo
             chkLtScrFast = new CheckBox { Text = "Fast colors", Checked = true, AutoSize = true, Padding = new Padding(4, 6, 0, 0) };
             Tip(chkLtScrFast, "Sends half the data (65,000 colors instead of 16 million) = about twice as fast. Untick for perfect colors. Needs plugin v0.8.1.");
             bar.Controls.Add(chkLtScrFast);
+            cmbLtScrBright = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 110 };
+            cmbLtScrBright.Items.AddRange(new object[] { "Bright: Auto", "Bright: On", "Bright: Off" });
+            cmbLtScrBright.SelectedIndex = 1;
+            Tip(cmbLtScrBright, "v19.5: the game's picture is stored 'dark' (linear) and the Wii U brightens it when it sends it to the TV. On = MIYABI brightens it the same way. Auto = only when the plugin says so. Off = raw.");
+            bar.Controls.Add(cmbLtScrBright);
             lblLtScr = NewLabel("EXPERIMENTAL. Needs MiniGeckoUServer v0.8.0 (v0.8.1 for sharper/faster).");
             bar.Controls.Add(lblLtScr);
 
@@ -965,7 +971,8 @@ namespace Mambo
                 try
                 {
                     TcpClient cc = c;
-                    return await Task.Run(delegate { return LtScrFetch(cc, cmd); });
+                    int bright = cmbLtScrBright.SelectedIndex;
+                    return await Task.Run(delegate { return LtScrFetch(cc, cmd, bright); });
                 }
                 catch (Exception) when (!fresh)
                 {
@@ -1002,7 +1009,24 @@ namespace Mambo
             if (wasOn) ltScrTimer.Start();
         }
 
-        private static Tuple<Bitmap, string> LtScrFetch(TcpClient client, string cmd)
+        private static byte[] ltScrGamma;
+
+        // linear -> sRGB (what the Wii U does when it sends an sRGB picture to the TV)
+        private static byte[] LtScrGammaTable()
+        {
+            if (ltScrGamma != null) return ltScrGamma;
+            var t = new byte[256];
+            for (int i = 0; i < 256; i++)
+            {
+                double c = i / 255.0;
+                double v = c <= 0.0031308 ? 12.92 * c : 1.055 * Math.Pow(c, 1.0 / 2.4) - 0.055;
+                t[i] = (byte)Math.Max(0, Math.Min(255, (int)Math.Round(v * 255.0)));
+            }
+            ltScrGamma = t;
+            return t;
+        }
+
+        private static Tuple<Bitmap, string> LtScrFetch(TcpClient client, string cmd, int bright)
         {
             {
                 NetworkStream s = client.GetStream();
@@ -1055,6 +1079,13 @@ namespace Mambo
                     {
                         // Wii U gives R G B A per pixel; Windows wants B G R A.
                         for (int i = 0; i < bytes; i += 4) { byte r = data[i]; data[i] = data[i + 2]; data[i + 2] = r; data[i + 3] = 255; }
+                    }
+                    bool srgbFlag = p.Length > 6 && p[6] == "1";
+                    bool doGamma = bright == 1 || (bright == 0 && srgbFlag);
+                    if (doGamma)
+                    {
+                        byte[] g = LtScrGammaTable();
+                        for (int i = 0; i < data.Length; i += 4) { data[i] = g[data[i]]; data[i + 1] = g[data[i + 1]]; data[i + 2] = g[data[i + 2]]; }
                     }
                     var bmp = new Bitmap(w, hh, PixelFormat.Format32bppArgb);
                     BitmapData bd = bmp.LockBits(new Rectangle(0, 0, w, hh), ImageLockMode.WriteOnly, PixelFormat.Format32bppArgb);

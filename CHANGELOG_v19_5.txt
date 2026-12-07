@@ -1,0 +1,4 @@
+MIYABI v19.5
+ * Live Screen: new "Bright" choice (On by default). The Wii U picture came out darker than on the TV;
+   On brightens it the same way the Wii U does for the TV. Auto = only when the plugin says the picture is sRGB. Off = raw.
+   Works for the live picture and for "Screenshot (full size)". Not tested on the Wii U yet.
