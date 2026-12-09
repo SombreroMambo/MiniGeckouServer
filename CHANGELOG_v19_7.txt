@@ -1,0 +1,5 @@
+MIYABI v19.7
+- Breakpoint tab: new "Copy memory at: rN + off, bytes" option. At the moment of the hit the plugin copies
+  that piece of memory (for example the damage message in r4). It shows under the registers as
+  Offset / Address / Hex / Float. Needs MiniGeckoUServer v0.8.3.
+- Breakpoint tab: "Copy Details" button copies the registers + copied memory of the selected row.

@@ -264,6 +264,10 @@ namespace Mambo
         private TextBox txtLtBpAddr;
         private ComboBox cmbLtBpType;
         private CheckBox chkLtBpRearm;
+        private CheckBox chkLtBpMem;
+        private ComboBox cmbLtBpMemReg;
+        private TextBox txtLtBpMemLen, txtLtBpMemOff;
+        private readonly Dictionary<string, Tuple<uint, byte[]>> ltBpMem = new Dictionary<string, Tuple<uint, byte[]>>();
         private DataGridView gridLtBp;
         private TextBox txtLtBpRegs;
         private Label lblLtBp;
@@ -289,10 +293,28 @@ namespace Mambo
             chkLtBpRearm = new CheckBox { Text = "Keep catching", Checked = true, AutoSize = true, Padding = new Padding(4, 6, 4, 0) };
             Tip(chkLtBpRearm, "On: after each hit the breakpoint switches back on, so you collect every different instruction. Off: stops after the first hit.");
             bar.Controls.Add(chkLtBpRearm);
+            // v19.7: copy memory at the moment of the hit (plugin v0.8.3+)
+            chkLtBpMem = new CheckBox { Text = "Copy memory at:", Checked = false, AutoSize = true, Padding = new Padding(8, 6, 0, 0) };
+            Tip(chkLtBpMem, "At the moment of the hit, the plugin copies a piece of memory from where a register points (for example a damage message in r4). Needs plugin v0.8.3.");
+            bar.Controls.Add(chkLtBpMem);
+            cmbLtBpMemReg = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 50 };
+            for (int r = 0; r < 32; r++) cmbLtBpMemReg.Items.Add("r" + r);
+            cmbLtBpMemReg.SelectedIndex = 4;
+            Tip(cmbLtBpMemReg, "The register that points to the memory to copy.");
+            bar.Controls.Add(cmbLtBpMemReg);
+            bar.Controls.Add(NewLabel("+"));
+            txtLtBpMemOff = new TextBox { Width = 40, Text = "0", Font = new Font("Consolas", 9.5f) };
+            Tip(txtLtBpMemOff, "Start this many bytes after the register's address (hex, 0 = right there).");
+            bar.Controls.Add(txtLtBpMemOff);
+            bar.Controls.Add(NewLabel("bytes:"));
+            txtLtBpMemLen = new TextBox { Width = 40, Text = "100", Font = new Font("Consolas", 9.5f) };
+            Tip(txtLtBpMemLen, "How many bytes to copy (hex, max 100 = 256 bytes).");
+            bar.Controls.Add(txtLtBpMemLen);
             AddButton(bar, "Set Breakpoint", 110, async delegate { await RunSafeAsync(LtBpSetAsync); }, "Switches the breakpoint on. Then do the thing in the game (shoot, get hit...).");
             AddButton(bar, "Stop Breakpoint", 115, async delegate { await RunSafeAsync(LtBpStopAsync); }, "Switches the breakpoint off.");
             AddButton(bar, "Clear Hits", 80, async delegate { await RunSafeAsync(LtBpResetAsync); }, "Empties the list (the breakpoint stays on).");
             AddButton(bar, "Copy", 60, delegate { LtCopyGrid(gridLtBp); }, "Copies the list as text.");
+            AddButton(bar, "Copy Details", 95, delegate { if (txtLtBpRegs.Text.Length > 0) { Clipboard.SetText(txtLtBpRegs.Text); Log("Breakpoint: details copied."); } }, "Copies the registers (and copied memory) of the selected row.");
             AddButton(bar, "Show in Code Tab", 120, async delegate { await RunSafeAsync(LtBpShowInCodeAsync); }, "Opens the selected instruction in the Code tab (load the code area there first).");
             AddButton(bar, "NOP to Cheats", 100, async delegate { await RunSafeAsync(LtBpNopToCheatsAsync); }, "Makes a cheat that turns the selected instruction off (60000000), with the normal value filled in.");
             AddButton(bar, "Find Pointer", 90, LtBpFindPointer, "Shows which register + offset the game used, and opens the Pointers tab to find a fixed pointer to that object.");
@@ -323,7 +345,7 @@ namespace Mambo
             gridLtBp.Columns["Code"].FillWeight = 220;
             gridLtBp.SelectionChanged += delegate { LtBpShowRegs(); };
             gridLtBp.CellDoubleClick += async delegate (object s, DataGridViewCellEventArgs e) { if (e.RowIndex >= 0) await RunSafeAsync(LtBpShowInCodeAsync); };
-            txtLtBpRegs = new TextBox { Dock = DockStyle.Bottom, Height = 150, Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Both, Font = new Font("Consolas", 9.5f), WordWrap = false };
+            txtLtBpRegs = new TextBox { Dock = DockStyle.Bottom, Height = 230, Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Both, Font = new Font("Consolas", 9.5f), WordWrap = false };
             Tip(txtLtBpRegs, "All 32 registers at the moment of the hit, for the selected row.");
 
             page.Controls.Add(gridLtBp);
@@ -356,7 +378,28 @@ namespace Mambo
                     "Code breakpoint", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes) return;
             }
             if (ltBpLastAddrText.Length > 0) LtBpHistSave("(not stopped, replaced)");
-            string reply = await LtCmdAsync("BPSET " + addr.ToString("X8") + " " + type + (chkLtBpRearm.Checked ? "" : " NOREARM"));
+            string memArg = "";
+            if (chkLtBpMem.Checked)
+            {
+                string ver2 = "";
+                try { ver2 = (await SendCommandWithRetryAsync("VERSION", 3000, null, 1) ?? "").Trim(); } catch { }
+                if (!LtPluginAtLeast(ver2, 0, 8, 3))
+                {
+                    MessageBox.Show(this, "\"Copy memory at\" needs MiniGeckoUServer v0.8.3 or newer (yours: " + (ver2.Length > 0 ? ver2 : "unknown") + ").\r\n" +
+                        "Put the new MiniGeckoUServer.wps in sd:/wiiu/environments/aroma/plugins/ and restart the Wii U.\r\n\r\nThe breakpoint will be set without copying memory.",
+                        "Copy memory", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                }
+                else
+                {
+                    uint len = 0x100, off = 0;
+                    try { len = ParseHexUInt(txtLtBpMemLen.Text.Trim()); } catch { }
+                    try { off = ParseHexUInt(txtLtBpMemOff.Text.Trim().TrimStart('+')); } catch { }
+                    if (len == 0 || len > 0x100) len = 0x100;
+                    memArg = " MEM r" + cmbLtBpMemReg.SelectedIndex + " " + len.ToString("X") + " +" + off.ToString("X");
+                }
+            }
+            string reply = await LtCmdAsync("BPSET " + addr.ToString("X8") + " " + type + (chkLtBpRearm.Checked ? "" : " NOREARM") + memArg);
+            ltBpMem.Clear();
             ltBpLastAddrText = txtLtBpAddr.Text.Trim();
             ltBpLastType = type;
             gridLtBp.Rows.Clear();
@@ -404,13 +447,30 @@ namespace Mambo
                 bool armed = head.Length > 6 && head[6] == "1";
                 string bp = head.Length > 8 ? head[8] : "00000000";
 
+                var hitOrder = new List<string>();
                 foreach (string line in lines.Skip(1))
                 {
+                    if (line.StartsWith("MEM "))
+                    {
+                        // v19.7: MEM index address length hexbytes
+                        string[] m = line.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
+                        int idx;
+                        if (m.Length >= 4 && int.TryParse(m[1], out idx) && idx >= 0 && idx < hitOrder.Count)
+                        {
+                            int mlen; int.TryParse(m[3], out mlen);
+                            string hex = m.Length > 4 ? m[4] : "";
+                            var bytes = new byte[Math.Min(mlen, hex.Length / 2)];
+                            for (int k = 0; k < bytes.Length; k++) bytes[k] = Convert.ToByte(hex.Substring(k * 2, 2), 16);
+                            ltBpMem[hitOrder[idx]] = Tuple.Create(ParseHexUInt(m[2]), bytes);
+                        }
+                        continue;
+                    }
                     if (!line.StartsWith("HIT ")) continue;
                     string[] p = line.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
                     // HIT ins LR lr DAR dar COUNT c r0..r31
                     if (p.Length < 8 + 32) continue;
                     string ins = p[1];
+                    hitOrder.Add(ins);
                     var regs = new uint[32];
                     for (int r = 0; r < 32; r++) regs[r] = ParseHexUInt(p[8 + r]);
                     ltBpRegs[ins] = regs;
@@ -482,6 +542,24 @@ namespace Mambo
             {
                 sb.Append(("r" + r).PadRight(4)).Append(regs[r].ToString("X8")).Append("   ");
                 if (r % 4 == 3) sb.AppendLine();
+            }
+            Tuple<uint, byte[]> mem;
+            if (ltBpMem.TryGetValue(ins, out mem))
+            {
+                sb.AppendLine();
+                if (mem.Item2.Length == 0) sb.AppendLine("Memory at " + mem.Item1.ToString("X8") + ": could not be read (not a normal game address).");
+                else
+                {
+                    sb.AppendLine("Memory copied at the hit, from " + mem.Item1.ToString("X8") + " (" + mem.Item2.Length + " bytes):");
+                    sb.AppendLine("Offset  Address   Hex       Float / number");
+                    for (int k = 0; k + 3 < mem.Item2.Length; k += 4)
+                    {
+                        uint w = (uint) (mem.Item2[k] << 24 | mem.Item2[k + 1] << 16 | mem.Item2[k + 2] << 8 | mem.Item2[k + 3]);
+                        float f = BitConverter.ToSingle(BitConverter.GetBytes(w), 0);
+                        string look = w == 0 ? "0" : (!float.IsNaN(f) && !float.IsInfinity(f) && Math.Abs(f) >= 0.0001f && Math.Abs(f) < 1e7f) ? f.ToString("0.######", System.Globalization.CultureInfo.InvariantCulture) : ((int) w).ToString(System.Globalization.CultureInfo.InvariantCulture);
+                        sb.AppendLine(("+" + k.ToString("X3")).PadRight(8) + (mem.Item1 + (uint) k).ToString("X8") + "  " + w.ToString("X8") + "  " + look);
+                    }
+                }
             }
             txtLtBpRegs.Text = sb.ToString();
         }
