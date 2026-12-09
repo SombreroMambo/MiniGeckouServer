@@ -61,6 +61,8 @@
 //   v0.7.2: code breakpoint (X) now uses a trap instruction + PROGRAM exception (IABR crashed).
 //   BPSET A X [NOREARM]                    -> code breakpoint (trap): catches the moment
 //                                             the game RUNS the instruction at code address A (registers!)
+//   v0.8.3: BPSET A [R|W|RW|X] [NOREARM] MEM rN LEN [+OFF] -> also copies LEN (hex, max 100) bytes from
+//           register rN (+OFF) at the moment of each new hit; BPHITS then adds "MEM i addr len hex" lines.
 //   BPINFO                                 -> OK BPINFO PATCHED p DSI d BRK b ARMED a BP A MODE m
 
 #include <wups.h>
@@ -95,6 +97,7 @@
 #include <atomic>
 #include <cctype>
 #include <cmath>
+#include <cstdlib>
 #include "toojpeg.h"
 #include <cstdarg>
 #include <cstdint>
@@ -570,6 +573,8 @@ static bool sDsiInstalled = false, sBrkInstalled = false;
 struct BpHit {
     uint32_t srr0, lr, dar, count;
     uint32_t gpr[32];
+    uint32_t memAddr, memLen;   // v0.8.3: memory copied at the moment of the hit (BPSET ... MEM rN LEN [+OFF])
+    uint8_t mem[256];
 };
 static constexpr int MAX_HITS = 32;
 static BpHit sHits[MAX_HITS];
@@ -582,6 +587,23 @@ static volatile uint32_t sBpTotal = 0;
 static volatile int sDabrResult = -1;     // 1 = our kernel function is in place and was called
 static volatile uint32_t sDsiCalls = 0;   // how often our DSI catcher ran
 static volatile uint32_t sBrkCalls = 0;   // how often our code-breakpoint catcher ran
+static volatile int sMemReg = -1;          // v0.8.3: register whose memory is copied at a hit (-1 = off)
+static volatile int32_t sMemOff = 0;
+static volatile uint32_t sMemLen = 0;
+
+static void CopyHitMemory(BpHit &h, OSContext *ctx) {
+    h.memAddr = 0; h.memLen = 0;
+    if (sMemReg < 0 || sMemReg > 31 || sMemLen == 0) return;
+    uint32_t a = ctx->gpr[sMemReg] + (uint32_t) sMemOff;
+    uint32_t len = sMemLen;
+    h.memAddr = a;
+    // Only plain game memory, and only pages the OS says exist (a bad read here would crash).
+    if (a < 0x10000000 || (uint64_t) a + len > 0x50000000ULL) return;
+    if (!OSIsAddressValid(a & ~0xFFFu) || !OSIsAddressValid((a + len - 1) & ~0xFFFu)) return;
+    const volatile uint8_t *src = (const volatile uint8_t *) a;
+    for (uint32_t i = 0; i < len; i++) h.mem[i] = src[i];
+    h.memLen = len;
+}
 
 static void RecordHit(OSContext *ctx) {
     sBpArmed = false;
@@ -593,6 +615,7 @@ static void RecordHit(OSContext *ctx) {
         BpHit &h = sHits[n];
         h.srr0 = ctx->srr0; h.lr = ctx->lr; h.dar = sBpExec ? ctx->srr0 : ctx->dar; h.count = 1;
         for (int r = 0; r < 32; r++) h.gpr[r] = ctx->gpr[r];
+        CopyHitMemory(h, ctx);
         sHitCount = n + 1;
     }
     sBpLastHitTick = (uint64_t) OSGetSystemTime();
@@ -1561,10 +1584,24 @@ static void CmdBpSet(int fd, const std::vector<std::string> &a) {
     std::string m = a.size() > 2 ? a[2] : "W";
     for (auto &ch : m) ch = (char) toupper((unsigned char) ch);
     bool rearm = true;
+    int memReg = -1; int32_t memOff = 0; uint32_t memLen = 0;
     for (size_t i = 2; i < a.size(); i++) {
         std::string w = a[i];
         for (auto &ch : w) ch = (char) toupper((unsigned char) ch);
         if (w == "NOREARM") rearm = false;
+        if (w == "MEM" && i + 2 < a.size()) {   // MEM rN LEN [+OFF|-OFF]  (LEN and OFF hex)
+            std::string r = a[i + 1];
+            if (!r.empty() && (r[0] == 'r' || r[0] == 'R')) r = r.substr(1);
+            int rn = atoi(r.c_str());
+            uint32_t ln = 0;
+            if (rn >= 0 && rn <= 31 && ParseHex(a[i + 2], ln)) {
+                memReg = rn; memLen = ln > 256 ? 256 : ln;
+                if (i + 3 < a.size() && (a[i + 3][0] == '+' || a[i + 3][0] == '-')) {
+                    uint32_t o = 0;
+                    if (ParseHex(a[i + 3].substr(1), o)) memOff = a[i + 3][0] == '-' ? -(int32_t) o : (int32_t) o;
+                }
+            }
+        }
     }
     bool exec = m == "X";
     if (exec) {
@@ -1584,6 +1621,7 @@ static void CmdBpSet(int fd, const std::vector<std::string> &a) {
     sBpWrite  = !exec && m.find('W') != std::string::npos;
     if (!exec && !sBpRead && !sBpWrite) sBpWrite = true;
     sBpRearm = rearm;
+    sMemReg = -1;            // no copying during the self-test
 
     // Self-test (data breakpoints only): arm as READ, read the address ourselves, see if our catcher runs.
     const char *selftest = "SKIPPED";
@@ -1603,10 +1641,11 @@ static void CmdBpSet(int fd, const std::vector<std::string> &a) {
         sBpRead = wantR; sBpWrite = wantW;
         sBpRearm = rearm;
     }
+    sMemOff = memOff; sMemLen = memLen; sMemReg = memReg;
     sBpAddr = addr;
     BpArm();
-    SendF(fd, "OK BPSET %08X %s%s%s%s DABR=%d SELFTEST=%s\n", (unsigned) addr, exec ? "X" : "", sBpRead ? "R" : "", sBpWrite ? "W" : "",
-          rearm ? "" : " NOREARM", (int) sDabrResult, selftest);
+    SendF(fd, "OK BPSET %08X %s%s%s%s DABR=%d SELFTEST=%s MEM=%d\n", (unsigned) addr, exec ? "X" : "", sBpRead ? "R" : "", sBpWrite ? "W" : "",
+          rearm ? "" : " NOREARM", (int) sDabrResult, selftest, memReg >= 0 ? (int) memLen : 0);
 }
 
 static void CmdBpInfo(int fd) {
@@ -1630,6 +1669,13 @@ static void CmdBpHits(int fd) {
             out += buf;
         }
         out += "\n";
+        if (sMemReg >= 0) {   // v0.8.3: "MEM index address length hexbytes" (length 0 = address not readable)
+            snprintf(buf, sizeof(buf), "MEM %d %08X %u ", i, (unsigned) h.memAddr, (unsigned) h.memLen);
+            out += buf;
+            static const char *hx = "0123456789ABCDEF";
+            for (uint32_t k = 0; k < h.memLen; k++) { out += hx[h.mem[k] >> 4]; out += hx[h.mem[k] & 15]; }
+            out += "\n";
+        }
     }
     out += "END BPHITS\n";
     SendStr(fd, out);
@@ -1829,7 +1875,7 @@ static bool HandleCommand(int fd, const std::string &line) {
     for (auto &ch : cmd) ch = (char) toupper((unsigned char) ch);
 
     if (cmd == "PING") SendStr(fd, "OK MINIGECKOU 7\n");
-    else if (cmd == "VERSION") SendStr(fd, "OK MINIGECKOU 7 v0.8.2\n");
+    else if (cmd == "VERSION") SendStr(fd, "OK MINIGECKOU 7 v0.8.3\n");
     else if (cmd == "HELP") CmdHelp(fd);
     else if (cmd == "QUIT") { SendStr(fd, "OK BYE\n"); return false; }
     else if (cmd == "READ32") CmdRead(fd, a, 32);
