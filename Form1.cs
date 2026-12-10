@@ -98,7 +98,7 @@ namespace Mambo
 
         public Form1()
         {
-            Text = "MIYABI v19.7";
+            Text = "MIYABI v19.8";
             StartPosition = FormStartPosition.CenterScreen;
             MinimumSize = new Size(1180, 820);
             Size = new Size(1240, 860);
@@ -190,7 +190,7 @@ namespace Mambo
             PictureBox logo = LoadTopLogo();
             if (logo != null) top.Controls.Add(logo);
             else top.Controls.Add(new Label { Text = "MIYABI", AutoSize = true, Font = new Font(Font, FontStyle.Bold), Padding = new Padding(0, 7, 4, 0) });
-            top.Controls.Add(new Label { Text = "v19.7", AutoSize = true, Font = new Font(Font, FontStyle.Bold), Padding = new Padding(0, 7, 8, 0) });
+            top.Controls.Add(new Label { Text = "v19.8", AutoSize = true, Font = new Font(Font, FontStyle.Bold), Padding = new Padding(0, 7, 8, 0) });
             lblTopTitleInfo = new Label { Text = "Title: Not detected", AutoSize = true, Padding = new Padding(0, 7, 18, 0) };
             Tip(lblTopTitleInfo, "The running game: name and title ID, read automatically when you connect (plugin v6.1), or through FTPiiU, or the name you set.");
             top.Controls.Add(lblTopTitleInfo);
@@ -297,36 +297,40 @@ namespace Mambo
             actions.Controls.Add(minusRow);
             panel.Controls.Add(actions, 0, 1);
 
+            // v19.8: the converter boxes had disappeared (docked table inside an auto-size box collapsed).
+            // Now plain rows without docking, so the box always shows them. Plus a UTF-16 text tool.
             var converter = new GroupBox { Text = "Converter", Dock = DockStyle.Top, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, Padding = new Padding(8) };
-            Tip(converter, "Convert between hex, float, decimal, and ASCII.");
-            var conv = new TableLayoutPanel { Dock = DockStyle.Left, AutoSize = true, ColumnCount = 8, RowCount = 2 };
-            for (int i = 0; i < 8; i++) conv.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));   // v18.9: boxes close together
+            Tip(converter, "Convert between hex, float, decimal, and ASCII. Also makes UTF-16 text lines.");
+            var conv = new FlowLayoutPanel { Location = new Point(10, 22), AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, FlowDirection = FlowDirection.TopDown, WrapContents = false };
 
-            conv.Controls.Add(new Label { Text = "Hex:", AutoSize = true, Anchor = AnchorStyles.Left }, 0, 0);
+            var row1 = new FlowLayoutPanel { AutoSize = true, WrapContents = false, Margin = new Padding(0) };
+            row1.Controls.Add(new Label { Text = "Hex:", AutoSize = true, Padding = new Padding(0, 7, 0, 0) });
             txtHex = new TextBox { Width = 135 };
             Tip(txtHex, "8-digit hex value.");
-            conv.Controls.Add(txtHex, 1, 0);
-            conv.Controls.Add(new Label { Text = "Float:", AutoSize = true, Anchor = AnchorStyles.Left }, 2, 0);
+            row1.Controls.Add(txtHex);
+            row1.Controls.Add(new Label { Text = "Float:", AutoSize = true, Padding = new Padding(8, 7, 0, 0) });
             txtFloat = new TextBox { Width = 135 };
             Tip(txtFloat, "Float value, for example 2 or 1.5.");
-            conv.Controls.Add(txtFloat, 3, 0);
-            conv.Controls.Add(new Label { Text = "Dec:", AutoSize = true, Anchor = AnchorStyles.Left }, 4, 0);
+            row1.Controls.Add(txtFloat);
+            row1.Controls.Add(new Label { Text = "Dec:", AutoSize = true, Padding = new Padding(8, 7, 0, 0) });
             txtDec = new TextBox { Width = 135 };
             Tip(txtDec, "Unsigned decimal value.");
-            conv.Controls.Add(txtDec, 5, 0);
-            conv.Controls.Add(new Label { Text = "ASCII:", AutoSize = true, Anchor = AnchorStyles.Left }, 6, 0);
+            row1.Controls.Add(txtDec);
+            row1.Controls.Add(new Label { Text = "ASCII:", AutoSize = true, Padding = new Padding(8, 7, 0, 0) });
             txtAscii = new TextBox { Width = 135 };
             Tip(txtAscii, "Up to 4 ASCII characters converted into one 32-bit value.");
-            conv.Controls.Add(txtAscii, 7, 0);
+            row1.Controls.Add(txtAscii);
+            conv.Controls.Add(row1);
 
-            var cb = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true };
+            var cb = new FlowLayoutPanel { AutoSize = true, WrapContents = false, Margin = new Padding(0) };
             AddButton(cb, "Hex → All", 110, ConvertFromHex, "Decode hex into float, decimal, and ASCII.");
             AddButton(cb, "Float → Hex", 110, ConvertFloatToHex, "Encode float as 32-bit hex.");
             AddButton(cb, "Dec → Hex", 110, ConvertDecToHex, "Encode decimal as 32-bit hex.");
             AddButton(cb, "ASCII → Hex", 110, ConvertAsciiToHex, "Encode ASCII into 32-bit hex.");
             AddButton(cb, "Use Hex as Value", 130, delegate { txtValue.Text = CleanHex(txtHex.Text); }, "Copies the converter hex into the write value box.");
-            conv.Controls.Add(cb, 0, 1);
-            conv.SetColumnSpan(cb, 8);
+            conv.Controls.Add(cb);
+
+            conv.Controls.Add(BuildUtf16Tool());
 
             converter.Controls.Add(conv);
             panel.Controls.Add(converter, 0, 2);

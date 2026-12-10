@@ -447,7 +447,7 @@ namespace Mambo
             }
 
             var man = new StringBuilder();
-            man.AppendLine("MIYABI v18.3 dump");
+            man.AppendLine(Text + " dump");   // v19.8: was a fixed old "v18.3" label
             man.AppendLine("Name: " + label);
             man.AppendLine("Time: " + t0.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture) + " (took " + (DateTime.Now - t0).ToString(@"h\:mm\:ss") + ")");
             man.AppendLine("Title: " + title);

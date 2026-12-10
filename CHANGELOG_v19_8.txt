@@ -1,0 +1,7 @@
+MIYABI v19.8
+- Read / Write tab: the Converter boxes (Hex, Float, Dec, ASCII) were gone. They show again.
+- Read / Write tab > Converter: new "UTF-16 text" tool for menu/game text (letters with 00 in front).
+  Type the address of the old text + the new text, click Make Lines. MIYABI reads the old text,
+  makes the write lines (with 0000 at the end) and the undo lines, and warns if the new text is longer.
+  Buttons: Copy, Write Now, Undo Now, To Multi-write. "Text → Hex" makes lines without the console.
+- Big Dumps: the dump info file showed an old "MIYABI v18.3" label. Now it shows the real version.
