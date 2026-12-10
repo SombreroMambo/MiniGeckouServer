@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Text.Json;
@@ -97,6 +97,7 @@ namespace Mambo
             RefreshFsTitleLabels();
             bdTitle = id;
             BdFillPresets();
+            try { ChtOnGameDetected(); } catch (Exception ex) { DebugWrite("CHEATS GAME", ex.ToString()); }   // v19.9
             Log("Game: " + currentTitleName + " [" + id + "]" + (product.Length > 0 ? " " + product : "") +
                 (name.Length == 0 ? "  - click 'Set Game Name...' to give it a name." : ""));
         }
@@ -111,6 +112,7 @@ namespace Mambo
             GiRemember(id, currentTitleName);
             RefreshFsTitleLabels();
             BdFillPresets();
+            ChtRefresh();   // v19.9: new name in the Cheats game list
         }
     }
 }

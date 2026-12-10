@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Globalization;
@@ -30,6 +30,15 @@ namespace Mambo
             public string Lines { get; set; } = "";      // one "ADDRESS VALUE" per line
             public string OffLines { get; set; } = "";   // normal values, written when switched off
             public string Note { get; set; } = "";
+            public string Game { get; set; } = "";       // v19.9: title ID of the game (16 hex), "" = no game
+        }
+
+        // v19.9: what a node in the folder tree stands for
+        private sealed class ChtNode
+        {
+            public bool All;
+            public string Game;     // null = any game, "" = no game, else title ID
+            public string Folder;   // null = whole game, else folder name
         }
 
         private sealed class ChtLine
@@ -50,6 +59,7 @@ namespace Mambo
         private TreeView treeCht;        // v18.10: folders on the left
         private readonly List<string> chtFolders = new List<string>();   // folders, also empty ones
         private string chtFolderFilter;  // null = all cheats, "" = no folder, else folder name
+        private string chtGameFilter;    // v19.9: null = all games, "" = no game, else title ID
         private const string ChtAllTag = "\u0001ALL";
         private ComboBox cmbChtMode;
         private System.Windows.Forms.Timer chtTimer;
@@ -80,6 +90,7 @@ namespace Mambo
             AddButton(bar1, "New Cheat", 85, ChtNew, "Makes a new empty cheat and opens its edit window.");
             AddButton(bar1, "Edit...", 60, ChtOpenEditor, "Opens the edit window of the selected cheat (or double-click it).");
             AddButton(bar1, "Move to Folder...", 120, ChtMoveMenu, "Moves the selected cheats into a folder. You can also drag cheats onto a folder on the left.");
+            AddButton(bar1, "Set Game...", 90, ChtGameMenu, "Gives the selected cheats to a game (name + title ID). You can also drag cheats onto a game on the left.");
             AddButton(bar1, "Duplicate", 80, ChtDuplicate, "Copies the selected cheat.");
             AddButton(bar1, "Remove", 70, ChtRemove, "Removes the selected cheats.");
             AddButton(bar1, "Up", 40, delegate { ChtMove(-1); }, "Moves the selected cheat up.");
@@ -148,11 +159,13 @@ namespace Mambo
             };
             var gridMenu = new ContextMenuStrip();
             var miMove = new ToolStripMenuItem("Move to Folder");
+            var miGame = new ToolStripMenuItem("Set Game");
             gridMenu.Items.Add("Edit...", null, delegate { ChtOpenEditor(); });
             gridMenu.Items.Add(miMove);
+            gridMenu.Items.Add(miGame);
             gridMenu.Items.Add("Duplicate", null, delegate { ChtDuplicate(); });
             gridMenu.Items.Add("Remove", null, delegate { ChtRemove(); });
-            gridMenu.Opening += delegate { miMove.DropDownItems.Clear(); ChtFillMoveItems(miMove.DropDownItems); };
+            gridMenu.Opening += delegate { miMove.DropDownItems.Clear(); ChtFillMoveItems(miMove.DropDownItems); miGame.DropDownItems.Clear(); ChtFillGameItems(miGame.DropDownItems); };
             gridCht.ContextMenuStrip = gridMenu;   // own menu, so the general quick menu is not added here
             gridCht.CellMouseDown += delegate (object s, DataGridViewCellMouseEventArgs e)
             {
@@ -236,17 +249,19 @@ namespace Mambo
             chtEditForm.KeyDown += delegate (object ks, KeyEventArgs ke) { if (ke.KeyCode == Keys.Escape) chtEditForm.Hide(); };
 
             // v18.10: folder list on the left
-            var folderPanel = new Panel { Dock = DockStyle.Left, Width = 210 };
+            var folderPanel = new Panel { Dock = DockStyle.Left, Width = 330 };   // v19.9: wider for game names + title IDs
             var folderBar = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true, Padding = new Padding(2) };
             AddButton(folderBar, "New Folder", 85, ChtNewFolder, "Makes a new folder.");
             AddButton(folderBar, "Rename", 62, ChtRenameFolder, "Renames the selected folder (the cheats in it move along).");
             AddButton(folderBar, "Delete", 55, ChtDeleteFolder, "Deletes the selected folder. Its cheats are NOT deleted, they go to (No folder).");
-            treeCht = new TreeView { Dock = DockStyle.Fill, HideSelection = false, AllowDrop = true, FullRowSelect = true, ShowLines = false, ShowPlusMinus = false, ShowRootLines = false, ItemHeight = 24 };
+            treeCht = new TreeView { Dock = DockStyle.Fill, HideSelection = false, AllowDrop = true, FullRowSelect = true, ShowLines = false, ShowPlusMinus = true, ShowRootLines = true, ItemHeight = 24 };   // v19.9: games with folders inside
             treeCht.AfterSelect += delegate (object s, TreeViewEventArgs e)
             {
                 if (chtRefreshing || e.Node == null) return;
-                string tag = Convert.ToString(e.Node.Tag);
-                chtFolderFilter = tag == ChtAllTag ? null : tag;
+                ChtNode t = e.Node.Tag as ChtNode;
+                if (t == null) return;
+                chtGameFilter = t.All ? null : t.Game;
+                chtFolderFilter = t.All ? null : t.Folder;
                 ChtRefreshGrid();
                 ChtShowSelected();
             };
@@ -254,14 +269,19 @@ namespace Mambo
             {
                 if (!e.Data.GetDataPresent("MiyabiCheats")) { e.Effect = DragDropEffects.None; return; }
                 TreeNode n = treeCht.GetNodeAt(treeCht.PointToClient(new Point(e.X, e.Y)));
-                e.Effect = n != null && Convert.ToString(n.Tag) != ChtAllTag ? DragDropEffects.Move : DragDropEffects.None;
+                ChtNode t = n != null ? n.Tag as ChtNode : null;
+                e.Effect = t != null && !t.All ? DragDropEffects.Move : DragDropEffects.None;
             };
             treeCht.DragDrop += delegate (object s, DragEventArgs e)
             {
                 var codes = e.Data.GetData("MiyabiCheats") as List<ChtCode>;
                 TreeNode n = treeCht.GetNodeAt(treeCht.PointToClient(new Point(e.X, e.Y)));
-                if (codes == null || n == null || Convert.ToString(n.Tag) == ChtAllTag) return;
-                ChtMoveTo(codes, Convert.ToString(n.Tag));
+                ChtNode t = n != null ? n.Tag as ChtNode : null;
+                if (codes == null || t == null || t.All) return;
+                // v19.9: onto a game = give them to that game; onto a folder = that game + that folder
+                foreach (ChtCode c in codes) { c.Game = GiNormalize(t.Game); if (t.Folder != null) c.Group = t.Folder; }
+                ChtSave(); ChtSaveFolders(); ChtRefresh();
+                Log("Cheats: moved " + codes.Count + " cheat(s) to " + ChtGameLabel(GiNormalize(t.Game)) + (!string.IsNullOrEmpty(t.Folder) ? " > " + t.Folder : "") + ".");
             };
             folderPanel.Controls.Add(treeCht);
             folderPanel.Controls.Add(folderBar);
@@ -353,9 +373,36 @@ namespace Mambo
         }
 
         private static string ChtFolderOf(ChtCode c) { return (c.Group ?? "").Trim(); }
+        private static string ChtGameOf(ChtCode c) { return GiNormalize(c.Game); }
+
+        // v19.9: the game MIYABI is connected to right now ("" = none)
+        private string ChtCurrentGame() { return memoryConnected ? GiNormalize(currentTitleId) : ""; }
+
+        private string ChtGameLabel(string id)
+        {
+            if (id.Length == 0) return "No game";
+            string name = null;
+            if (string.Equals(id, GiNormalize(currentTitleId), StringComparison.OrdinalIgnoreCase) && !currentTitleName.StartsWith("Unknown", StringComparison.Ordinal)) name = currentTitleName;
+            if (name == null) { try { GiLoad().TryGetValue(id, out name); } catch (Exception) { } }
+            return (string.IsNullOrWhiteSpace(name) ? "Unknown game" : name) + "  [" + id + "]";
+        }
+
+        // every game that has cheats, the connected game and the games MIYABI knows by name
+        private List<string> ChtAllGames()
+        {
+            var ids = new List<string>();
+            Action<string> add = delegate (string g) { g = GiNormalize(g); if (g.Length > 0 && !ids.Contains(g, StringComparer.OrdinalIgnoreCase)) ids.Add(g); };
+            add(ChtCurrentGame());
+            foreach (ChtCode c in chtItems) add(c.Game);
+            try { foreach (string k in GiLoad().Keys) add(k); } catch (Exception) { }
+            string cur = ChtCurrentGame();
+            return ids.OrderBy(delegate (string g) { return string.Equals(g, cur, StringComparison.OrdinalIgnoreCase) ? 0 : 1; })
+                      .ThenBy(delegate (string g) { return ChtGameLabel(g); }, StringComparer.OrdinalIgnoreCase).ToList();
+        }
 
         private bool ChtInFilter(ChtCode c)
         {
+            if (chtGameFilter != null && !string.Equals(ChtGameOf(c), chtGameFilter, StringComparison.OrdinalIgnoreCase)) return false;
             if (chtFolderFilter == null) return true;
             return string.Equals(ChtFolderOf(c), chtFolderFilter, StringComparison.OrdinalIgnoreCase);
         }
@@ -381,7 +428,7 @@ namespace Mambo
                     if (!ChtInFilter(c)) continue;
                     int r = gridCht.Rows.Add(c.Enabled, c.Name);
                     gridCht.Rows[r].Tag = c;
-                    gridCht.Rows[r].Cells["Name"].ToolTipText = (ChtFolderOf(c).Length > 0 ? "[" + ChtFolderOf(c) + "] " : "") + ChtParse(c.Lines).Count + " lines, " + c.Mode + ((c.Note ?? "").Length > 0 ? "\r\n" + c.Note : "") + "\r\nDouble-click to edit.";
+                    gridCht.Rows[r].Cells["Name"].ToolTipText = ChtGameLabel(ChtGameOf(c)) + "\r\n" + (ChtFolderOf(c).Length > 0 ? "[" + ChtFolderOf(c) + "] " : "") + ChtParse(c.Lines).Count + " lines, " + c.Mode + ((c.Note ?? "").Length > 0 ? "\r\n" + c.Note : "") + "\r\nDouble-click to edit.";
                 }
             }
             catch (InvalidOperationException ex) { DebugWrite("CHEATS GRID", ex.ToString()); }
@@ -398,25 +445,86 @@ namespace Mambo
                 treeCht.Nodes.Clear();
                 TreeNode select = null;
                 TreeNode all = treeCht.Nodes.Add("All cheats (" + chtItems.Count + ")");
-                all.Tag = ChtAllTag;
+                all.Tag = new ChtNode { All = true };
                 all.NodeFont = new Font(treeCht.Font, FontStyle.Bold);
                 all.Text = all.Text;   // re-set so the bold text is not cut off
-                if (chtFolderFilter == null) select = all;
-                foreach (string f in ChtAllFolders())
+                if (chtGameFilter == null && chtFolderFilter == null) select = all;
+
+                // v19.9: one node per game (name + title ID), with that game's folders inside
+                string cur = ChtCurrentGame();
+                var games = ChtAllGames();
+                games.Add("");   // "No game" at the end
+                foreach (string g in games)
                 {
-                    int n = chtItems.Count(delegate (ChtCode c) { return string.Equals(ChtFolderOf(c), f, StringComparison.OrdinalIgnoreCase); });
-                    TreeNode node = treeCht.Nodes.Add("📁 " + f + " (" + n + ")");
-                    node.Tag = f;
-                    if (chtFolderFilter != null && string.Equals(chtFolderFilter, f, StringComparison.OrdinalIgnoreCase)) select = node;
+                    string game = g;
+                    var inGame = chtItems.Where(delegate (ChtCode c) { return string.Equals(ChtGameOf(c), game, StringComparison.OrdinalIgnoreCase); }).ToList();
+                    bool isCur = game.Length > 0 && string.Equals(game, cur, StringComparison.OrdinalIgnoreCase);
+                    TreeNode gn = treeCht.Nodes.Add((game.Length == 0 ? "❔ " : "🎮 ") + ChtGameLabel(game) + " (" + inGame.Count + ")" + (isCur ? "  ◀ connected" : ""));
+                    gn.Tag = new ChtNode { Game = game };
+                    if (isCur) { gn.NodeFont = new Font(treeCht.Font, FontStyle.Bold); gn.Text = gn.Text; }
+                    bool thisGame = chtGameFilter != null && string.Equals(chtGameFilter, game, StringComparison.OrdinalIgnoreCase);
+                    if (thisGame && chtFolderFilter == null) select = gn;
+
+                    // folders with cheats of this game; empty folders are shown under "No game"
+                    var folders = new List<string>();
+                    foreach (ChtCode c in inGame) { string f = ChtFolderOf(c); if (f.Length > 0 && !folders.Contains(f, StringComparer.OrdinalIgnoreCase)) folders.Add(f); }
+                    if (game.Length == 0)
+                        foreach (string f in ChtAllFolders())
+                            if (!folders.Contains(f, StringComparer.OrdinalIgnoreCase) && !chtItems.Any(delegate (ChtCode c) { return string.Equals(ChtFolderOf(c), f, StringComparison.OrdinalIgnoreCase); })) folders.Add(f);
+                    if (thisGame && !string.IsNullOrEmpty(chtFolderFilter) && !folders.Contains(chtFolderFilter, StringComparer.OrdinalIgnoreCase)) folders.Add(chtFolderFilter);
+                    folders.Sort(StringComparer.OrdinalIgnoreCase);
+                    foreach (string f in folders)
+                    {
+                        string folder = f;
+                        int n = inGame.Count(delegate (ChtCode c) { return string.Equals(ChtFolderOf(c), folder, StringComparison.OrdinalIgnoreCase); });
+                        TreeNode fn = gn.Nodes.Add("📁 " + f + " (" + n + ")");
+                        fn.Tag = new ChtNode { Game = game, Folder = f };
+                        if (thisGame && chtFolderFilter != null && string.Equals(chtFolderFilter, f, StringComparison.OrdinalIgnoreCase)) select = fn;
+                    }
+                    gn.Expand();
                 }
-                int loose = chtItems.Count(delegate (ChtCode c) { return ChtFolderOf(c).Length == 0; });
-                TreeNode none = treeCht.Nodes.Add("(No folder) (" + loose + ")");
-                none.Tag = "";
-                if (chtFolderFilter == "") select = none;
-                if (select == null) { chtFolderFilter = null; select = all; }
+                if (select == null) { chtGameFilter = null; chtFolderFilter = null; select = all; }
                 treeCht.SelectedNode = select;
             }
             finally { treeCht.EndUpdate(); chtRefreshing = false; }
+        }
+
+        // v19.9: give the selected cheats to a game
+        private void ChtSetGame(List<ChtCode> codes, string game)
+        {
+            if (codes == null || codes.Count == 0) return;
+            game = GiNormalize(game);
+            foreach (ChtCode c in codes) c.Game = game;
+            ChtSave(); ChtRefresh();
+            Log("Cheats: " + codes.Count + " cheat(s) now belong to " + ChtGameLabel(game) + ".");
+        }
+
+        private void ChtFillGameItems(ToolStripItemCollection items)
+        {
+            string cur = ChtCurrentGame();
+            foreach (string g in ChtAllGames())
+            {
+                string game = g;
+                items.Add("🎮 " + ChtGameLabel(g) + (string.Equals(g, cur, StringComparison.OrdinalIgnoreCase) ? "  (connected)" : ""), null, delegate { ChtSetGame(ChtSelectedCodes(), game); });
+            }
+            items.Add("❔ No game", null, delegate { ChtSetGame(ChtSelectedCodes(), ""); });
+        }
+
+        private void ChtGameMenu()
+        {
+            if (ChtSelectedCodes().Count == 0) { Log("Cheats: select one or more cheats first."); return; }
+            var menu = new ContextMenuStrip();
+            ChtFillGameItems(menu.Items);
+            menu.Show(Cursor.Position);
+        }
+
+        // v19.9: called after Connect found the game: show that game's cheats
+        private void ChtOnGameDetected()
+        {
+            string g = GiNormalize(currentTitleId);
+            if (g.Length == 0 || treeCht == null) return;
+            chtGameFilter = g; chtFolderFilter = null;
+            ChtRefresh();
         }
 
         private List<ChtCode> ChtSelectedCodes()
@@ -443,7 +551,7 @@ namespace Mambo
         {
             if (i < 0 || i >= chtItems.Count) return;
             ChtCode want = chtItems[i];
-            if (!ChtInFilter(want)) { chtFolderFilter = ChtFolderOf(want); ChtRefresh(); }   // jump to its folder
+            if (!ChtInFilter(want)) { chtGameFilter = ChtGameOf(want); chtFolderFilter = ChtFolderOf(want).Length > 0 ? ChtFolderOf(want) : null; ChtRefresh(); }   // jump to its folder
             foreach (DataGridViewRow r in gridCht.Rows)
             {
                 if (r.Tag != want) continue;
@@ -485,8 +593,8 @@ namespace Mambo
         private string ChtSelectedFolder()
         {
             if (treeCht == null || treeCht.SelectedNode == null) return null;
-            string tag = Convert.ToString(treeCht.SelectedNode.Tag);
-            return tag == ChtAllTag || tag.Length == 0 ? null : tag;
+            ChtNode t = treeCht.SelectedNode.Tag as ChtNode;
+            return t == null || t.All || string.IsNullOrEmpty(t.Folder) ? null : t.Folder;
         }
 
         private string ChtAskNewFolder()
@@ -504,6 +612,7 @@ namespace Mambo
             string name = ChtAskNewFolder();
             if (name == null) return;
             chtFolderFilter = name;
+            if (chtGameFilter == null) chtGameFilter = "";
             ChtRefresh();
             Log("Cheats: folder '" + name + "' made. Drag cheats onto it, or use Move to Folder.");
         }
@@ -531,7 +640,7 @@ namespace Mambo
             if (MessageBox.Show(this, "Delete the folder '" + f + "'?" + (n > 0 ? "\r\n\r\nIts " + n + " cheat(s) are kept and go to (No folder)." : ""), "Cheats", MessageBoxButtons.OKCancel, MessageBoxIcon.Question) != DialogResult.OK) return;
             foreach (ChtCode c in chtItems) if (string.Equals(ChtFolderOf(c), f, StringComparison.OrdinalIgnoreCase)) c.Group = "";
             chtFolders.RemoveAll(delegate (string x) { return string.Equals(x, f, StringComparison.OrdinalIgnoreCase); });
-            chtFolderFilter = null;
+            chtFolderFilter = null; chtGameFilter = null;
             ChtSave(); AtSaveJson(ChtFoldersPath, chtFolders); ChtRefresh();
             Log("Cheats: folder '" + f + "' deleted" + (n > 0 ? ", " + n + " cheat(s) moved to (No folder)." : "."));
         }
@@ -592,7 +701,7 @@ namespace Mambo
 
         private void ChtNew()
         {
-            chtItems.Add(new ChtCode { Name = "New cheat", Mode = "Keep", Group = chtFolderFilter ?? "" });
+            chtItems.Add(new ChtCode { Name = "New cheat", Mode = "Keep", Group = chtFolderFilter ?? "", Game = chtGameFilter ?? ChtCurrentGame() });
             ChtSave(); ChtRefresh(); ChtSelect(chtItems.Count - 1);
             Log("Cheats: new cheat added. Type its lines (ADDRESS VALUE) and click Save.");
             ChtOpenEditor();
@@ -882,8 +991,12 @@ namespace Mambo
 
                 // 2) cheats that are on
                 int applied = 0, broken = 0;
+                string curGame = ChtCurrentGame();
+                int otherGame = 0;
                 foreach (ChtCode c in chtItems.Where(delegate (ChtCode x) { return x.Enabled; }).ToList())
                 {
+                    // v19.9: never write a cheat into a different game
+                    if (ChtGameOf(c).Length > 0 && curGame.Length > 0 && !string.Equals(ChtGameOf(c), curGame, StringComparison.OrdinalIgnoreCase)) { otherGame++; continue; }
                     if (c.Mode == "Once" && chtOnceDone.Contains(c)) { applied++; continue; }
                     var lines = ChtParse(c.Lines);
                     if (lines.Count == 0) continue;
@@ -894,7 +1007,7 @@ namespace Mambo
                     if (c.Mode == "Once") chtOnceDone.Add(c);
                     applied++;
                 }
-                lblChtStatus.Text = "Active: " + applied + " cheat(s) on" + (turnedOff > 0 ? ", " + turnedOff + " switched back to normal" : "") + (broken > 0 ? ", " + broken + " waiting (pointer not valid right now)" : "") + ".";
+                lblChtStatus.Text = "Active: " + applied + " cheat(s) on" + (turnedOff > 0 ? ", " + turnedOff + " switched back to normal" : "") + (broken > 0 ? ", " + broken + " waiting (pointer not valid right now)" : "") + (otherGame > 0 ? ", " + otherGame + " skipped (other game)" : "") + ".";
             }
             catch (InvalidOperationException ex) when (ex.Message.IndexOf("display rows", StringComparison.OrdinalIgnoreCase) >= 0)
             {
@@ -1005,10 +1118,11 @@ namespace Mambo
                         added.AddRange(ChtFromMyCodes(mc));
                     }
                 }
-                foreach (ChtCode c in added) c.Enabled = false;
+                string importGame = chtGameFilter ?? ChtCurrentGame();
+                foreach (ChtCode c in added) { c.Enabled = false; if (ChtGameOf(c).Length == 0) c.Game = importGame; }   // v19.9
                 chtItems.AddRange(added);
                 ChtSave(); ChtRefresh();
-                Log("Cheats: imported " + added.Count + " cheats (all off until you tick them).");
+                Log("Cheats: imported " + added.Count + " cheats into " + ChtGameLabel(GiNormalize(importGame)) + " (all off until you tick them).");
             }
         }
     }

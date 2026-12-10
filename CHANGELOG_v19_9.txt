@@ -1,0 +1,9 @@
+MIYABI v19.9
+- Cheats tab: game folders. On the left every game has its own folder with its name and title ID,
+  for example "🎮 WATCH_DOGS [00050000xxxxxxxx]". Your normal folders sit inside the game.
+  The game you are connected to is bold and marked "◀ connected", and it opens by itself after Connect.
+- Drag cheats onto a game (or onto a folder inside a game) to move them there.
+  Or select cheats and click "Set Game..." (also in the right-click menu).
+- Old cheats without a game are in "❔ No game". Drag them to the right game once.
+- New cheats and imported cheats go into the game you have open (or the connected game).
+- Safety: a ticked cheat of another game is never written. The status says "skipped (other game)".
