@@ -1,0 +1,3 @@
+MIYABI v20.0
+- Cheats tab: you can drag a whole folder on the left onto a game. All cheats in that folder move
+  to that game, and stay in the same folder. Dragging a game node moves all of its cheats.

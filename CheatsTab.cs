@@ -265,6 +265,19 @@ namespace Mambo
                 ChtRefreshGrid();
                 ChtShowSelected();
             };
+            // v20.0: drag a whole folder (or game) on the left onto a game = all its cheats move along
+            treeCht.ItemDrag += delegate (object s, ItemDragEventArgs e)
+            {
+                TreeNode src = e.Item as TreeNode;
+                ChtNode st = src != null ? src.Tag as ChtNode : null;
+                if (st == null || st.All) return;
+                var codes = chtItems.Where(delegate (ChtCode c)
+                {
+                    if (!string.Equals(ChtGameOf(c), st.Game ?? "", StringComparison.OrdinalIgnoreCase)) return false;
+                    return st.Folder == null || string.Equals(ChtFolderOf(c), st.Folder, StringComparison.OrdinalIgnoreCase);
+                }).ToList();
+                if (codes.Count > 0) treeCht.DoDragDrop(new DataObject("MiyabiCheats", codes), DragDropEffects.Move);
+            };
             treeCht.DragOver += delegate (object s, DragEventArgs e)
             {
                 if (!e.Data.GetDataPresent("MiyabiCheats")) { e.Effect = DragDropEffects.None; return; }

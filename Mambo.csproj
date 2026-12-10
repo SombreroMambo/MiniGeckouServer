@@ -7,7 +7,7 @@
     <StartupObject>Mambo.Program</StartupObject>
     <ImplicitUsings>disable</ImplicitUsings>
     <Nullable>disable</Nullable>
-    <Version>19.9.0</Version>
+    <Version>20.0.0</Version>
     <AssemblyName>MIYABI</AssemblyName>
     <Product>MIYABI</Product>
     <Title>MIYABI</Title>
