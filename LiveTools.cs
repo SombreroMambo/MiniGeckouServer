@@ -248,6 +248,7 @@ namespace Mambo
             tabs.TabPages.Add(LtBuildBpQueuePage());
             tabs.TabPages.Add(LtBuildComparePage());
             tabs.TabPages.Add(LtBuildScreenPage());
+            tabs.TabPages.Add(LtBuildWeaponSwapPage());
             LtAddBpMenu(gridLtView, delegate (int row, int col)
             {
                 string name = col >= 0 ? gridLtView.Columns[col].Name : "";

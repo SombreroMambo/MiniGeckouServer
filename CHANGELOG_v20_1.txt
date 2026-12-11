@@ -1,0 +1,7 @@
+MIYABI v20.1
+- New: Live Tools > Weapon Swap (Watch Dogs). Make any gun shoot like any other gun (up to 32 swaps).
+  1. Type a gun name, click "Grab Gun (shoot once)" and shoot once: MIYABI finds the gun's settings block.
+  2. Add swaps: "This gun..." -> "...shoots like".
+  3. Turn On (writes cave 0E251100, list 0E251200, hook 099A8E6C). Take the gun out again to see it.
+  Apply List rewrites the list after changes. Turn Off puts the game code back. Copy Lines copies the On lines.
+  Blocks move every game session: grab the guns again after a restart.
