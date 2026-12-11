@@ -1,0 +1,8 @@
+MIYABI v20.5
+- New tab "Crashes": reads crash reports from MiniGeckoUServer v0.8.4 (CRASHINFO).
+  Shows what went wrong (bad read/write, bad jump, illegal instruction), the crash address and game function name,
+  who called it, the code around the crash, the call chain, all registers, and whether one of your codes
+  (cave 0E24xxxx-0E25xxxx or an address you wrote this session) is involved.
+  "Watch for crashes" checks every 2 s and plays a sound. Copy Report / Save Report. Crash mode Hold / Pass / Off.
+- Function names for Watch Dogs built in (names_0005000010140500.txt.gz).
+- New tab "Timer": clock, stopwatch with laps, countdown with quick buttons. Crashes show the stopwatch time.
