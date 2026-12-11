@@ -63,6 +63,8 @@
 //                                             the game RUNS the instruction at code address A (registers!)
 //   v0.8.3: BPSET A [R|W|RW|X] [NOREARM] MEM rN LEN [+OFF] -> also copies LEN (hex, max 100) bytes from
 //           register rN (+OFF) at the moment of each new hit; BPHITS then adds "MEM i addr len hex" lines.
+//   v0.8.4: crash catcher. CRASHINFO -> crash reports (type, address, LR, DAR, registers, call chain, code words)
+//           CRASHCLEAR, CRASHMODE [HOLD|PASS|OFF] (HOLD = crashed thread is parked so MIYABI can still read it)
 //   BPINFO                                 -> OK BPINFO PATCHED p DSI d BRK b ARMED a BP A MODE m
 
 #include <wups.h>
@@ -110,7 +112,7 @@
 
 WUPS_PLUGIN_NAME("MiniGeckou Server");
 WUPS_PLUGIN_DESCRIPTION("MiniGeckou memory server for MIYABI (port 7333) - v6, breakpoints, copy, buttons");
-WUPS_PLUGIN_VERSION("v0.8.2");
+WUPS_PLUGIN_VERSION("v0.8.4");
 WUPS_PLUGIN_AUTHOR("MiniGeckou");
 WUPS_PLUGIN_LICENSE("MIT");
 
@@ -621,6 +623,95 @@ static void RecordHit(OSContext *ctx) {
     sBpLastHitTick = (uint64_t) OSGetSystemTime();
 }
 
+
+// ------------------------------------------------------------------ v0.8.4: crash catcher
+// When a game thread crashes (DSI = bad memory read/write, ISI = jump to a bad code address,
+// PROGRAM = illegal instruction / trap), we save a crash report: where, who called, registers,
+// the call chain (stack) and the code words around the crash. MIYABI reads it with CRASHINFO.
+// CRASHMODE HOLD (default): the crashed thread is parked in a sleep loop, so the Wii U and this
+//   server keep running and MIYABI can read the report (the game itself stays frozen).
+// CRASHMODE PASS: report saved, then the normal crash handling happens.
+// CRASHMODE OFF:  nothing is saved (like v0.8.3).
+struct CrashRec {
+    uint32_t type, core, srr0, srr1, lr, ctr, cr, xer, dar, dsisr;
+    uint64_t time;
+    uint32_t gpr[32];
+    uint32_t stack[16]; uint32_t stackN;
+    uint32_t code[9];   uint32_t codeOk;   // srr0-0x10 .. srr0+0x10, bit i = word i readable
+    char thread[32];
+};
+static constexpr int MAX_CRASH = 8;
+static CrashRec sCrash[MAX_CRASH];
+static volatile int sCrashCount = 0;
+static volatile uint32_t sCrashTotal = 0;
+static volatile int sCrashMode = 1;   // 0 off, 1 hold, 2 pass
+static OSExceptionCallbackFn sPrevIsi = nullptr;
+static bool sCrashInstalled = false;
+
+static bool CrashReadOk(uint32_t a) {
+    if (a & 3) return false;
+    if (a < 0x01000000 || a >= 0x50000000) return false;
+    return OSIsAddressValid(a & ~0xFFFu);
+}
+
+static void CrashParkLoop() {
+    // The crashed game thread ends up here and sleeps forever.
+    while (true) OSSleepTicks(OSMillisecondsToTicks(1000));
+}
+
+static void CrashRecord(OSContext *ctx, uint32_t type) {
+    sCrashTotal = sCrashTotal + 1;
+    int n = sCrashCount;
+    if (n >= MAX_CRASH) return;
+    CrashRec &c = sCrash[n];
+    c.type = type; c.core = OSGetCoreId();
+    c.srr0 = ctx->srr0; c.srr1 = ctx->srr1; c.lr = ctx->lr; c.ctr = ctx->ctr;
+    c.cr = ctx->cr; c.xer = ctx->xer; c.dar = ctx->dar; c.dsisr = ctx->dsisr;
+    c.time = (uint64_t) OSGetTime();
+    for (int r = 0; r < 32; r++) c.gpr[r] = ctx->gpr[r];
+    // call chain: r1 -> back chain; the caller's return address is at [frame+4]
+    c.stackN = 0;
+    uint32_t f = ctx->gpr[1];
+    for (int i = 0; i < 16 && CrashReadOk(f); i++) {
+        uint32_t back = *(volatile uint32_t *) f;
+        if (!CrashReadOk(back) || !CrashReadOk(back + 4) || back <= f) break;
+        c.stack[c.stackN++] = *(volatile uint32_t *) (back + 4);
+        f = back;
+    }
+    c.codeOk = 0;
+    for (int i = 0; i < 9; i++) {
+        uint32_t a = c.srr0 - 0x10 + i * 4;
+        c.code[i] = 0;
+        if (CrashReadOk(a)) { c.code[i] = *(volatile uint32_t *) a; c.codeOk |= 1u << i; }
+    }
+    c.thread[0] = 0;
+    OSThread *t = (OSThread *) ctx;
+    if (CrashReadOk((uint32_t) &t->tag) && t->tag == OS_THREAD_TAG) {
+        const char *nm = t->name;
+        if (nm && OSIsAddressValid(((uint32_t) nm) & ~0xFFFu)) {
+            int k = 0;
+            for (; k < 31 && nm[k]; k++) { char ch = nm[k]; c.thread[k] = (ch <= ' ' || ch > '~') ? '_' : ch; }
+            c.thread[k] = 0;
+        }
+    }
+    if (!c.thread[0]) { c.thread[0] = '-'; c.thread[1] = 0; }
+    sCrashCount = n + 1;
+}
+
+// Returns TRUE when we handled it (parked), FALSE = let the next handler / normal crash run.
+static BOOL CrashHandle(OSContext *ctx, uint32_t type) {
+    if (sCrashMode == 0) return FALSE;
+    CrashRecord(ctx, type);
+    if (sCrashMode != 1) return FALSE;
+    // parking needs a usable stack; with a broken stack the normal crash handling runs instead
+    uint32_t sp = ctx->gpr[1];
+    if (!CrashReadOk(sp) || !CrashReadOk(sp - 0x200)) return FALSE;
+    ctx->gpr[1] = (sp - 0x100) & ~0xFu;   // fresh frame below, the crashed frames stay readable
+    ctx->srr0 = (uint32_t) &CrashParkLoop;
+    ctx->lr = (uint32_t) &CrashParkLoop;
+    return TRUE;
+}
+
 static BOOL DsiCallback(OSContext *ctx) {
     sDsiCalls = sDsiCalls + 1;
     uint32_t bp = sBpAddr;
@@ -630,6 +721,7 @@ static BOOL DsiCallback(OSContext *ctx) {
         RecordHit(ctx);
         return TRUE;           // go on
     }
+    if (CrashHandle(ctx, OS_EXCEPTION_TYPE_DSI)) return TRUE;   // v0.8.4
     if (sPrevDsi) return sPrevDsi(ctx);
     return FALSE;              // not ours: the normal crash handling happens
 }
@@ -694,7 +786,14 @@ static BOOL PrgCallback(OSContext *ctx) {
         }
         return TRUE;
     }
+    if (CrashHandle(ctx, OS_EXCEPTION_TYPE_PROGRAM)) return TRUE;   // v0.8.4
     if (sPrevBrk) return sPrevBrk(ctx);
+    return FALSE;
+}
+
+static BOOL IsiCallback(OSContext *ctx) {
+    if (CrashHandle(ctx, OS_EXCEPTION_TYPE_ISI)) return TRUE;
+    if (sPrevIsi) return sPrevIsi(ctx);
     return FALSE;
 }
 
@@ -702,10 +801,27 @@ static void AttachCatchers() {
     OSExceptionCallbackFn prev = OSSetExceptionCallbackEx(OS_EXCEPTION_MODE_GLOBAL_ALL_CORES, OS_EXCEPTION_TYPE_DSI, DsiCallback);
     if (prev != DsiCallback && prev != nullptr) sPrevDsi = prev;
     sDsiInstalled = true;
-    if (sBpExec) {
+    if (sBpExec || sCrashMode != 0) {
         prev = OSSetExceptionCallbackEx(OS_EXCEPTION_MODE_GLOBAL_ALL_CORES, OS_EXCEPTION_TYPE_PROGRAM, PrgCallback);
         if (prev != PrgCallback && prev != nullptr) sPrevBrk = prev;
         sBrkInstalled = true;
+    }
+}
+
+// v0.8.4: crash catchers are on from the game start (DSI + PROGRAM + ISI).
+static void InstallCrashCatchers() {
+    if (sCrashMode == 0) return;
+    AttachCatchers();
+    OSExceptionCallbackFn prev = OSSetExceptionCallbackEx(OS_EXCEPTION_MODE_GLOBAL_ALL_CORES, OS_EXCEPTION_TYPE_ISI, IsiCallback);
+    if (prev != IsiCallback && prev != nullptr) sPrevIsi = prev;
+    sCrashInstalled = true;
+}
+
+static void UninstallCrashCatchers() {
+    if (sCrashInstalled) {
+        OSSetExceptionCallbackEx(OS_EXCEPTION_MODE_GLOBAL_ALL_CORES, OS_EXCEPTION_TYPE_ISI, sPrevIsi);
+        sPrevIsi = nullptr;
+        sCrashInstalled = false;
     }
 }
 
@@ -735,6 +851,7 @@ static bool BpInstall() {
 
 static void BpUninstall() {
     BpOff();
+    UninstallCrashCatchers();
     if (sDsiInstalled) {
         OSSetExceptionCallbackEx(OS_EXCEPTION_MODE_GLOBAL_ALL_CORES, OS_EXCEPTION_TYPE_DSI, sPrevDsi);
         sDsiInstalled = false;
@@ -1864,7 +1981,61 @@ static void CmdHelp(int fd) {
             "FREEZE A V [8|16|32] [BTN=hex] [MODE=HOLD|TOGGLE] [ADDF] | UNFREEZE A | UNFREEZEALL | FREEZELIST\n"
             "COPY ID SRC DST COUNT [OX OY OZ] [BTN=hex] [MODE=..] | UNCOPY ID | COPYCLEAR | COPYLIST  (SRC/DST: A or A>OFF>OFF)\n"
             "BUTTONS | AUTOHOLD MASK [COMBO] | TURBO MASK [COMBO] [FRAMES] | BPSET A [R|W|RW|X] [NOREARM] | BPHITS | BPINFO | BPRESET | BPCLEAR\n"
+            "CRASHINFO | CRASHCLEAR | CRASHMODE [HOLD|PASS|OFF]\n"
             "END HELP\n");
+}
+
+static const char *CrashTypeName(uint32_t t) {
+    if (t == OS_EXCEPTION_TYPE_DSI) return "DSI";
+    if (t == OS_EXCEPTION_TYPE_ISI) return "ISI";
+    if (t == OS_EXCEPTION_TYPE_PROGRAM) return "PROGRAM";
+    return "OTHER";
+}
+static const char *CrashModeName() { return sCrashMode == 1 ? "HOLD" : (sCrashMode == 2 ? "PASS" : "OFF"); }
+
+// CRASHINFO -> OK CRASHINFO n TOTAL t MODE m NOW time / per crash 4 lines / END CRASHINFO
+static void CmdCrashInfo(int fd) {
+    std::string out;
+    char buf[256];
+    int n = sCrashCount;
+    snprintf(buf, sizeof(buf), "OK CRASHINFO %d TOTAL %u MODE %s NOW %016llX INSTALLED %d\n", n, (unsigned) sCrashTotal, CrashModeName(),
+             (unsigned long long) OSGetTime(), sCrashInstalled ? 1 : 0);
+    out = buf;
+    for (int i = 0; i < n; i++) {
+        const CrashRec &c = sCrash[i];
+        snprintf(buf, sizeof(buf), "CRASH %d TYPE %s CORE %u SRR0 %08X LR %08X DAR %08X DSISR %08X SRR1 %08X CTR %08X CR %08X XER %08X TIME %016llX THREAD %s\n",
+                 i, CrashTypeName(c.type), (unsigned) c.core, (unsigned) c.srr0, (unsigned) c.lr, (unsigned) c.dar, (unsigned) c.dsisr,
+                 (unsigned) c.srr1, (unsigned) c.ctr, (unsigned) c.cr, (unsigned) c.xer, (unsigned long long) c.time, c.thread);
+        out += buf;
+        snprintf(buf, sizeof(buf), "CRASHGPR %d", i); out += buf;
+        for (int r = 0; r < 32; r++) { snprintf(buf, sizeof(buf), " %08X", (unsigned) c.gpr[r]); out += buf; }
+        out += "\n";
+        snprintf(buf, sizeof(buf), "CRASHSTACK %d %u", i, (unsigned) c.stackN); out += buf;
+        for (uint32_t k = 0; k < c.stackN; k++) { snprintf(buf, sizeof(buf), " %08X", (unsigned) c.stack[k]); out += buf; }
+        out += "\n";
+        snprintf(buf, sizeof(buf), "CRASHCODE %d %08X", i, (unsigned) (c.srr0 - 0x10)); out += buf;
+        for (int k = 0; k < 9; k++) {
+            if (c.codeOk & (1u << k)) snprintf(buf, sizeof(buf), " %08X", (unsigned) c.code[k]);
+            else snprintf(buf, sizeof(buf), " --------");
+            out += buf;
+        }
+        out += "\n";
+    }
+    out += "END CRASHINFO\n";
+    SendStr(fd, out);
+}
+
+static void CmdCrashMode(int fd, const std::vector<std::string> &a) {
+    if (a.size() >= 2) {
+        std::string m = a[1];
+        for (auto &ch : m) ch = (char) toupper((unsigned char) ch);
+        if (m == "HOLD") sCrashMode = 1;
+        else if (m == "PASS") sCrashMode = 2;
+        else if (m == "OFF") sCrashMode = 0;
+        else { SendStr(fd, "ERR CRASHMODE HOLD|PASS|OFF\n"); return; }
+        if (sCrashMode != 0) InstallCrashCatchers();
+    }
+    SendF(fd, "OK CRASHMODE %s\n", CrashModeName());
 }
 
 // Returns false when the client asked to close.
@@ -1875,7 +2046,7 @@ static bool HandleCommand(int fd, const std::string &line) {
     for (auto &ch : cmd) ch = (char) toupper((unsigned char) ch);
 
     if (cmd == "PING") SendStr(fd, "OK MINIGECKOU 7\n");
-    else if (cmd == "VERSION") SendStr(fd, "OK MINIGECKOU 7 v0.8.3\n");
+    else if (cmd == "VERSION") SendStr(fd, "OK MINIGECKOU 7 v0.8.4\n");
     else if (cmd == "HELP") CmdHelp(fd);
     else if (cmd == "QUIT") { SendStr(fd, "OK BYE\n"); return false; }
     else if (cmd == "READ32") CmdRead(fd, a, 32);
@@ -1939,6 +2110,9 @@ static bool HandleCommand(int fd, const std::string &line) {
     else if (cmd == "BPRESET") { sHitCount = 0; sBpTotal = 0; if (sBpAddr && !sBpArmed) BpArm(); SendStr(fd, "OK BPRESET\n"); }
     else if (cmd == "BPCLEAR") { BpOff(); SendStr(fd, "OK BPCLEAR\n"); }
     else if (cmd == "BPINFO") CmdBpInfo(fd);
+    else if (cmd == "CRASHINFO") CmdCrashInfo(fd);
+    else if (cmd == "CRASHCLEAR") { sCrashCount = 0; sCrashTotal = 0; SendStr(fd, "OK CRASHCLEAR\n"); }
+    else if (cmd == "CRASHMODE") CmdCrashMode(fd, a);
     else if (cmd == "SCREEN") CmdScreen(fd, a);
     else SendStr(fd, "ERR BAD_COMMAND\n");
     return true;
@@ -2029,6 +2203,9 @@ ON_APPLICATION_START() {
     sCopyCount   = 0;
     OSUnlockMutex(&sFreezeMutex);
     sHitCount = 0;
+    sCrashCount = 0;
+    sCrashTotal = 0;
+    InstallCrashCatchers();   // v0.8.4
     StartServer();
 }
 
