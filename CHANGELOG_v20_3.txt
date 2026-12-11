@@ -1,0 +1,4 @@
+MIYABI v20.3
+- Breakpoint list fix: when the hit counters got long (2+ digits), the plugin's first answer line
+  was cut off and the hits stuck to it, so the list stayed empty while the status line still counted hits.
+  MIYABI now splits that line again, so hits show in the list.

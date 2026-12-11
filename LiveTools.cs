@@ -442,6 +442,18 @@ namespace Mambo
             {
                 List<string> lines = await SendLinesAsync("BPHITS", "END BPHITS", 5000);
                 if (lines.Count == 0 || !lines[0].StartsWith("OK BPHITS", StringComparison.OrdinalIgnoreCase)) return;
+                // v20.3: plugin v0.8.3 builds its first line in a 64-byte buffer. When the counters get long
+                // (e.g. "BRK 38") the newline is cut off and the first HIT/MEM line sticks to it. Split it off again.
+                foreach (string tag in new[] { "HIT ", "MEM " })
+                {
+                    int cut = lines[0].IndexOf(tag, 9, StringComparison.Ordinal);
+                    if (cut > 0)
+                    {
+                        lines.Insert(1, lines[0].Substring(cut));
+                        lines[0] = lines[0].Substring(0, cut);
+                        break;
+                    }
+                }
                 string[] head = lines[0].Split(' ');
                 // OK BPHITS n TOTAL t ARMED a BP addr
                 string total = head.Length > 4 ? head[4] : "?";
