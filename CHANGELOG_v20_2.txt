@@ -1,0 +1,6 @@
+MIYABI v20.2
+- Weapon Swap (Live Tools) works in every session now: all 55 Watch Dogs guns are built in, no grabbing.
+  The code finds a gun by its name code (fixed) and jumps a fixed distance to the other gun's settings.
+  It only swaps when the other gun's settings are really there.
+  Add Swap -> pick "This gun..." and "...shoots like" -> Turn On -> switch to another gun and back.
+  Copy Lines gives lines that can be kept as a normal cheat.

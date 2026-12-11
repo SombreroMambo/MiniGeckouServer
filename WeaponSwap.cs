@@ -1,194 +1,162 @@
 using System;
 using System.Collections.Generic;
 using System.Drawing;
-using System.Globalization;
 using System.Linq;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 
 namespace Mambo
 {
-    // v20.1: Weapon Swap (Live Tools > Weapon Swap). Watch Dogs (Wii U, 0005000010140500) only.
-    // Every gun keeps a link to its "settings block" at gun + 3BC (how it shoots: damage, full-auto, spread...).
-    // The game sets that link when you take out a gun (099A8C20, at 099A8E50/E64). A small code cave at 0E251100
-    // (hook 099A8E6C) looks the block up in a list at 0E251200 (pairs: from block, to block, 0 = end) and swaps it.
-    // The list sits in the code area: the game can read it but never writes there, so it can't be wiped.
-    // "Grab Gun" sets a one-time Execute breakpoint on the shoot code 099B0DE8, takes r3 (the gun) and reads gun + 3BC.
+    // v20.2: Weapon Swap (Live Tools > Weapon Swap). Watch Dogs (Wii U, 0005000010140500) only.
+    // Every gun keeps a link to its "settings block" at gun + 3BC (how it shoots). The game sets it when you take out a gun
+    // (099A8C20, at 099A8E50/E64). Cave 0E251100 (hook 099A8E6C) reads the block's name code (block + 0C, fixed for every session),
+    // looks it up in the list at 0E251200 (3 words each: from code, distance to the other block, to code; 0 = end), and swaps
+    // only if the block at that distance really has the 'to' code. The blocks move between sessions, but all by the same amount,
+    // so the distances stay the same: the list works in every session (tested in one session: D50 gold -> AK-47, PX4 -> U100).
+    // The list sits in the code area: the game can read it but never writes there.
     public sealed partial class Form1
     {
-        private const uint WsShootCode = 0x099B0DE8;
-        private const uint WsListAddr = 0x0E251200;
-        private const int WsMaxPairs = 32;
-        private const string WsGunsFile = "WeaponSwapGuns.json";
-        private const string WsPairsFile = "WeaponSwapPairs.json";
-
-        private static readonly uint[] WsCave =
+        private sealed class WsGun
         {
-            0x819E03BC, 0x3D600E25, 0x616B1200, 0x814B0000, 0x2C0A0000, 0x41820020, 0x7C0A6000, 0x40820010,
-            0x818B0004, 0x919E03BC, 0x4800000C, 0x396B0008, 0x4BFFFFDC, 0x386C008C, 0x3D80098B, 0x618C9BD0,
-            0x7D8903A6, 0x4E800421, 0x80FE03BC, 0x38670098, 0x3D80099A, 0x618C8E7C, 0x7D8903A6, 0x4E800420
+            public readonly string Name; public readonly uint Code; public readonly uint Block;
+            public WsGun(string n, uint c, uint b) { Name = n; Code = c; Block = b; }
+        }
+
+        // name code (block + 0C) and the block address from a dump of 2026-12-02 (only the distances matter)
+        private static readonly WsGun[] WsGuns =
+        {
+            new WsGun("GrenadeLaunchers.GL94", 0xB3A97CED, 0x2045E900),
+            new WsGun("AssaultRifles.Goblin.SpecOps", 0x43732F1E, 0x2045EEC0),
+            new WsGun("SMGs.Vector45ACP.SpecOps", 0x4AEB3CE1, 0x2045F480),
+            new WsGun("Pistols.P9mm", 0xA02198F2, 0x2045F760),
+            new WsGun("SniperRifles.ACE", 0xC8B76318, 0x2045FA40),
+            new WsGun("SMGs.R2000", 0x6641DEDE, 0x204602E0),
+            new WsGun("Shotguns.RSG12", 0x734D9120, 0x20460B80),
+            new WsGun("Pistols.D50", 0x86509342, 0x20461420),
+            new WsGun("SniperRifles.SR25.JordiSniper", 0xA3AF43B3, 0x20461700),
+            new WsGun("Shotguns.RSG12.07_People", 0xA569DE69, 0x204619E0),
+            new WsGun("AssaultRifles.ACR.ULC_Biometric", 0x798FA7D9, 0x20461CC0),
+            new WsGun("SniperRifles.M107.Sig_Destroyer", 0x97E5E85F, 0x20461FA0),
+            new WsGun("SniperRifles.M107.Sig_Destroyer.07_SpiderTank", 0xCCD23B09, 0x20462280),
+            new WsGun("SMGs.MP9mm", 0x00C0D4DA, 0x20462560),
+            new WsGun("AssaultRifles.417", 0x6F8F7508, 0x20462B20),
+            new WsGun("Pistols.R33.ULC_R33b", 0x43109691, 0x204633C0),
+            new WsGun("Shotguns.M590.Sig_Piledriver", 0x706FE0C2, 0x20463F40),
+            new WsGun("07_Pills_Alone.07_StunGun", 0x941288E3, 0x204647E0),
+            new WsGun("Shotguns.2xSawedOff", 0xE9231344, 0x20464AC0),
+            new WsGun("SMGs.ULC_M1SMG.Sig_Gold", 0x990D9E16, 0x20464DA0),
+            new WsGun("Pistols.M8M", 0x129BDB01, 0x20465360),
+            new WsGun("Pistols.357REX", 0xE2FBE078, 0x20465640),
+            new WsGun("SniperRifles.M107.MP", 0x01A8C5A7, 0x20465920),
+            new WsGun("GrenadeLaunchers.G106", 0x8DA7CCBF, 0x20466A60),
+            new WsGun("ARARPistol", 0xF9C1E621, 0x20467020),
+            new WsGun("AssaultRifles.OCP11", 0x3C40112F, 0x20467300),
+            new WsGun("AssaultRifles.AK47", 0x4AA1A32E, 0x20468720),
+            new WsGun("Pills.SpiderTank.SpiderTank_Gatling", 0x761094D1, 0x20468A00),
+            new WsGun("Pills.SpiderTank.SpiderTank_AntiTank", 0xD9D88F9D, 0x20468FC0),
+            new WsGun("Shotguns.M590.07_People", 0xE744B006, 0x20469860),
+            new WsGun("SMGs.MP5", 0xA6471D1D, 0x20469B40),
+            new WsGun("SMGs.SMG11.SpecOps", 0xEB80DAA4, 0x20469E20),
+            new WsGun("Pistols.R33", 0xB22A974A, 0x2046A100),
+            new WsGun("Shotguns.M590", 0xE0F42F42, 0x2046A3E0),
+            new WsGun("SniperRifles.SVD.07_People", 0xABFAB2DC, 0x2046AC80),
+            new WsGun("SniperRifles.SVD", 0x97A7C284, 0x2046AF60),
+            new WsGun("Pistols.1911", 0x57680713, 0x2046B240),
+            new WsGun("Pistols.M8M.Sig_Chrome", 0xCF1ED38B, 0x2046B520),
+            new WsGun("SniperRifles.SR25", 0x109FBDF9, 0x2046B800),
+            new WsGun("AssaultRifles.U100", 0x36B4DEC7, 0x2046C0A0),
+            new WsGun("Pistols.M8M.ULC_Cyberpunk", 0x42D5AE21, 0x2046C380),
+            new WsGun("Pistols.PX4", 0xDFC56DBF, 0x2046C660),
+            new WsGun("Pistols.1911.SpecOps", 0x2C72F411, 0x2046CC20),
+            new WsGun("Shotguns.M1014", 0xB80F751B, 0x2046D1E0),
+            new WsGun("AssaultRifles.ACR", 0x1D645110, 0x2046D4C0),
+            new WsGun("SMGs.Vector45ACP", 0x1D4B639C, 0x2046DA80),
+            new WsGun("Pistols.D50.07_People", 0x8F751326, 0x2046E600),
+            new WsGun("AssaultRifles.416.Sig_Sprayer", 0xB0BF074F, 0x2046F740),
+            new WsGun("SMGs.ULC_M1SMG", 0xBF1C76F2, 0x2046FFE0),
+            new WsGun("AssaultRifles.416", 0x1888459E, 0x204702C0),
+            new WsGun("SMGs.SMG11", 0x57DF38A6, 0x20470880),
+            new WsGun("Pistols.D50.Uplay_Gold", 0xA9795ECE, 0x20470B60),
+            new WsGun("SniperRifles.M107", 0x36F0EB82, 0x20470E40),
+            new WsGun("Shotguns.ACS12", 0x1F3B2041, 0x204716E0),
+            new WsGun("AssaultRifles.Goblin", 0x77A3C467, 0x204719C0),
         };
+
+        private const uint WsListAddr = 0x0E251200;
+        private const int WsMaxPairs = 40;
+        private const string WsPairsFile = "WeaponSwapPairs2.json";
         private const uint WsCaveAddr = 0x0E251100;
         private const uint WsHookAddr = 0x099A8E6C;
+        private static readonly uint[] WsCave =
+        {
+            0x819E03BC, 0x812C000C, 0x3D600E25, 0x616B1200, 0x814B0000, 0x2C0A0000, 0x41820038, 0x7C0A4800,
+            0x40820028, 0x814B0004, 0x7D4C5214, 0x810A000C, 0x80EB0008, 0x7C083800, 0x40820010, 0x7D4C5378,
+            0x919E03BC, 0x4800000C, 0x396B000C, 0x4BFFFFC4, 0x386C008C, 0x3D80098B, 0x618C9BD0, 0x7D8903A6,
+            0x4E800421, 0x80FE03BC, 0x38670098, 0x3D80099A, 0x618C8E7C, 0x7D8903A6, 0x4E800420
+        };
         private static readonly uint[] WsHookOn = { 0x3D800E25, 0x618C1100, 0x7D8903A6, 0x4E800420 };
         private static readonly uint[] WsHookOff = { 0x386C008C, 0x4BF10D61, 0x80FE03BC, 0x38670098 };
 
-        private DataGridView gridWsGuns, gridWsPairs;
-        private TextBox txtWsName;
+        private DataGridView gridWsPairs;
         private Label lblWs;
-        private bool wsBusy;
 
         private TabPage LtBuildWeaponSwapPage()
         {
             var page = new TabPage("Weapon Swap");
 
             var bar = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true, Padding = new Padding(4) };
-            AddButton(bar, "Turn On", 75, async delegate { await RunSafeAsync(WsTurnOnAsync); }, "Writes the swap code and your list to the game. Then take out a gun to swap it.");
-            AddButton(bar, "Turn Off", 75, async delegate { await RunSafeAsync(WsTurnOffAsync); }, "Puts the game code back. Guns become normal the next time you take them out.");
-            AddButton(bar, "Apply List", 85, async delegate { await RunSafeAsync(WsApplyListAsync); }, "Writes the swap list again (after you changed it). Take out the gun again to see the change.");
-            AddButton(bar, "Copy Lines", 85, WsCopyLines, "Copies all lines (cave, list, hook) so you can keep them as a cheat.");
-            lblWs = NewLabel("Watch Dogs only. Step 1: grab your guns. Step 2: make the swap list. Step 3: Turn On, then take out the gun.");
+            AddButton(bar, "Turn On", 75, async delegate { await RunSafeAsync(WsTurnOnAsync); }, "Writes the swap code and your list to the game. Then take out the gun (switch away and back).");
+            AddButton(bar, "Turn Off", 75, async delegate { await RunSafeAsync(WsTurnOffAsync); }, "Puts the game code back. Guns are normal again the next time you take them out.");
+            AddButton(bar, "Apply List", 85, async delegate { await RunSafeAsync(WsApplyListAsync); }, "Writes the list again after you changed it. Take out the gun again to see it.");
+            AddButton(bar, "Copy Lines", 85, WsCopyLines, "Copies the On lines (cave, list, hook) so you can keep them as a cheat. They work in every session.");
+            AddButton(bar, "Add Swap", 80, delegate
+            {
+                if (gridWsPairs.Rows.Count >= WsMaxPairs) { lblWs.Text = "The list is full (" + WsMaxPairs + " swaps)."; return; }
+                int i = gridWsPairs.Rows.Add(); gridWsPairs.Rows[i].Cells["On"].Value = true; LtSaveGrid(gridWsPairs, WsPairsFile);
+            }, "Adds a swap row. Pick the two guns.");
+            AddButton(bar, "Remove Swap", 95, delegate
+            {
+                foreach (DataGridViewRow r in gridWsPairs.SelectedRows.Cast<DataGridViewRow>().ToList()) gridWsPairs.Rows.Remove(r);
+                LtSaveGrid(gridWsPairs, WsPairsFile);
+            }, "Removes the selected rows.");
+            lblWs = NewLabel("Add a swap, pick the guns, click Turn On, then switch to another gun and back.");
             bar.Controls.Add(lblWs);
-
-            var grabBar = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true, Padding = new Padding(4) };
-            grabBar.Controls.Add(NewLabel("Gun name:"));
-            txtWsName = new TextBox { Width = 120 };
-            Tip(txtWsName, "Type the name of the gun you are holding, for example U100.");
-            grabBar.Controls.Add(txtWsName);
-            AddButton(grabBar, "Grab Gun (shoot once)", 150, async delegate { await RunSafeAsync(WsGrabAsync); }, "Hold the gun, click this, then shoot once in the game. MIYABI finds the gun's settings block.");
-            AddButton(grabBar, "Remove Gun", 90, delegate
-            {
-                foreach (DataGridViewRow r in gridWsGuns.SelectedRows.Cast<DataGridViewRow>().ToList()) gridWsGuns.Rows.Remove(r);
-                WsSaveAll(); WsRefreshNames();
-            }, "Removes the selected guns from the list.");
-            AddButton(grabBar, "Clear Guns", 85, delegate
-            {
-                if (MessageBox.Show(this, "Remove all grabbed guns? (Do this after a restart of the game: the blocks move every session.)", "Weapon Swap", MessageBoxButtons.YesNo) != DialogResult.Yes) return;
-                gridWsGuns.Rows.Clear(); WsSaveAll(); WsRefreshNames();
-            }, "Empties the gun list. The blocks change every game session, so grab them again after a restart.");
 
             var help = new Label
             {
                 Dock = DockStyle.Top,
                 AutoSize = true,
                 Padding = new Padding(8, 0, 8, 4),
-                Text = "Makes one gun shoot like another (any gun on any gun, up to 32 swaps). Tested: PX4 shoots like the U100, and stays that way after switching weapons. " +
-                       "Grab every gun once per game session (the blocks move after a restart). Grab with Weapon Swap OFF, or with a gun that isn't swapped, " +
-                       "otherwise you grab the swapped block. Grenade launchers don't work as the 'to' gun (still bullets). Cops carrying the exact same gun swap too."
+                Text = "Makes one gun shoot like another (any gun on any gun, up to " + WsMaxPairs + " swaps). All " + WsGuns.Length + " guns are built in: no grabbing needed, " +
+                       "and the same list works in every game session. A swap is only done when the other gun's settings are really there, so a wrong pick can't break anything. " +
+                       "Grenade launchers don't work as the 'shoots like' gun (still bullets). Cops carrying the exact same gun swap too. Don't switch weapons while it writes."
             };
 
-            var split = new SplitContainer { Dock = DockStyle.Fill, Orientation = Orientation.Vertical };
-
-            gridWsGuns = LtEditGrid();
-            LtTextCol(gridWsGuns, "Name", "Gun", 110);
-            LtTextCol(gridWsGuns, "Block", "Settings block", 100);
-            LtTextCol(gridWsGuns, "When", "Grabbed", 90).ReadOnly = true;
-            LtLoadGrid(gridWsGuns, WsGunsFile);
-            gridWsGuns.CellEndEdit += delegate { WsSaveAll(); WsRefreshNames(); };
-            var left = new GroupBox { Text = "1. Your guns", Dock = DockStyle.Fill };
-            left.Controls.Add(gridWsGuns);
-            split.Panel1.Controls.Add(left);
-
             gridWsPairs = LtEditGrid();
-            gridWsPairs.Columns.Add(new DataGridViewCheckBoxColumn { Name = "On", HeaderText = "On", FillWeight = 25 });
-            gridWsPairs.Columns.Add(new DataGridViewComboBoxColumn { Name = "From", HeaderText = "This gun...", FillWeight = 100 });
-            gridWsPairs.Columns.Add(new DataGridViewComboBoxColumn { Name = "To", HeaderText = "...shoots like", FillWeight = 100 });
+            gridWsPairs.Columns.Add(new DataGridViewCheckBoxColumn { Name = "On", HeaderText = "On", FillWeight = 20 });
+            var from = new DataGridViewComboBoxColumn { Name = "From", HeaderText = "This gun...", FillWeight = 100 };
+            var to = new DataGridViewComboBoxColumn { Name = "To", HeaderText = "...shoots like", FillWeight = 100 };
+            foreach (WsGun g in WsGuns.OrderBy(delegate (WsGun x) { return x.Name; })) { from.Items.Add(g.Name); to.Items.Add(g.Name); }
+            gridWsPairs.Columns.Add(from);
+            gridWsPairs.Columns.Add(to);
             gridWsPairs.DataError += delegate (object s, DataGridViewDataErrorEventArgs e) { e.ThrowException = false; };
-            WsRefreshNames();
-            WsLoadPairs();
-            gridWsPairs.CellEndEdit += delegate { WsSaveAll(); };
+            LtLoadGrid(gridWsPairs, WsPairsFile);
+            gridWsPairs.CellEndEdit += delegate { LtSaveGrid(gridWsPairs, WsPairsFile); };
             gridWsPairs.CurrentCellDirtyStateChanged += delegate { if (gridWsPairs.IsCurrentCellDirty) gridWsPairs.CommitEdit(DataGridViewDataErrorContexts.Commit); };
-            var pairBar = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true };
-            AddButton(pairBar, "Add Swap", 80, delegate
-            {
-                if (gridWsPairs.Rows.Count >= WsMaxPairs) { lblWs.Text = "The list is full (" + WsMaxPairs + " swaps)."; return; }
-                int i = gridWsPairs.Rows.Add(); gridWsPairs.Rows[i].Cells["On"].Value = true; WsSaveAll();
-            }, "Adds a swap row. Pick the guns in the two columns.");
-            AddButton(pairBar, "Remove Swap", 95, delegate
-            {
-                foreach (DataGridViewRow r in gridWsPairs.SelectedRows.Cast<DataGridViewRow>().ToList()) gridWsPairs.Rows.Remove(r);
-                WsSaveAll();
-            }, "Removes the selected swap rows.");
-            var right = new GroupBox { Text = "2. Swap list", Dock = DockStyle.Fill };
-            right.Controls.Add(gridWsPairs);
-            right.Controls.Add(pairBar);
-            split.Panel2.Controls.Add(right);
 
-            page.Controls.Add(split);
+            page.Controls.Add(gridWsPairs);
             page.Controls.Add(help);
-            page.Controls.Add(grabBar);
             page.Controls.Add(bar);
             return page;
         }
 
-        // ------------------------------------------------------------------ lists
-
-        private void WsRefreshNames()
+        private static WsGun WsFind(string name)
         {
-            if (gridWsPairs == null || gridWsGuns == null) return;
-            var names = gridWsGuns.Rows.Cast<DataGridViewRow>().Select(delegate (DataGridViewRow r) { return LtCell(r, "Name"); })
-                .Where(delegate (string n) { return n.Length > 0; }).Distinct().ToList();
-            // keep names that rows still use, so the grid doesn't complain
-            foreach (DataGridViewRow r in gridWsPairs.Rows)
-                foreach (string c in new[] { "From", "To" })
-                {
-                    string v = Convert.ToString(r.Cells[c].Value ?? "");
-                    if (v.Length > 0 && !names.Contains(v)) names.Add(v);
-                }
-            foreach (string c in new[] { "From", "To" })
-            {
-                var col = (DataGridViewComboBoxColumn)gridWsPairs.Columns[c];
-                col.Items.Clear();
-                foreach (string n in names) col.Items.Add(n);
-            }
-        }
-
-        private void WsLoadPairs()
-        {
-            var tmp = LtEditGrid();
-            tmp.Columns.Add(new DataGridViewCheckBoxColumn { Name = "On" });
-            LtTextCol(tmp, "From", "From", 10);
-            LtTextCol(tmp, "To", "To", 10);
-            LtLoadGrid(tmp, WsPairsFile);
-            var rows = new List<string[]>();
-            foreach (DataGridViewRow r in tmp.Rows) rows.Add(new[] { LtCellOn(r, "On") ? "1" : "0", LtCell(r, "From"), LtCell(r, "To") });
-            tmp.Dispose();
-            foreach (string[] s in rows)
-                foreach (string n in new[] { s[1], s[2] })
-                    foreach (string c in new[] { "From", "To" })
-                    {
-                        var col = (DataGridViewComboBoxColumn)gridWsPairs.Columns[c];
-                        if (n.Length > 0 && !col.Items.Contains(n)) col.Items.Add(n);
-                    }
-            foreach (string[] s in rows)
-            {
-                int i = gridWsPairs.Rows.Add();
-                gridWsPairs.Rows[i].Cells["On"].Value = s[0] == "1";
-                if (s[1].Length > 0) gridWsPairs.Rows[i].Cells["From"].Value = s[1];
-                if (s[2].Length > 0) gridWsPairs.Rows[i].Cells["To"].Value = s[2];
-            }
-        }
-
-        private void WsSaveAll()
-        {
-            try { gridWsGuns.EndEdit(); gridWsPairs.EndEdit(); } catch { }
-            LtSaveGrid(gridWsGuns, WsGunsFile);
-            LtSaveGrid(gridWsPairs, WsPairsFile);
-        }
-
-        private uint? WsBlockOf(string name)
-        {
-            foreach (DataGridViewRow r in gridWsGuns.Rows)
-                if (string.Equals(LtCell(r, "Name"), name, StringComparison.OrdinalIgnoreCase))
-                {
-                    string b = CleanHex(LtCell(r, "Block"));
-                    if (b.Length == 8 && IsHexString(b)) return ParseHexUInt(b);
-                }
+            foreach (WsGun g in WsGuns) if (string.Equals(g.Name, name, StringComparison.OrdinalIgnoreCase)) return g;
             return null;
         }
 
-        // The list as memory lines (pairs + 0 at the end). Rows with a missing gun are skipped (reported in 'problems').
-        private List<KeyValuePair<uint, uint>> WsListLines(List<string> problems)
+        private List<KeyValuePair<uint, uint>> WsListLines(List<string> skipped)
         {
             gridWsPairs.EndEdit();
             var lines = new List<KeyValuePair<uint, uint>>();
@@ -197,14 +165,14 @@ namespace Mambo
             foreach (DataGridViewRow r in gridWsPairs.Rows)
             {
                 if (!LtCellOn(r, "On")) continue;
-                string f = Convert.ToString(r.Cells["From"].Value ?? ""), t = Convert.ToString(r.Cells["To"].Value ?? "");
-                if (f.Length == 0 || t.Length == 0) continue;
-                uint? bf = WsBlockOf(f), bt = WsBlockOf(t);
-                if (!bf.HasValue || !bt.HasValue) { problems.Add(f + " -> " + t + " (gun not grabbed)"); continue; }
-                if (bf.Value == bt.Value) continue;
-                if (n >= WsMaxPairs) { problems.Add("more than " + WsMaxPairs + " swaps, the rest is left out"); break; }
-                lines.Add(new KeyValuePair<uint, uint>(a, bf.Value)); lines.Add(new KeyValuePair<uint, uint>(a + 4, bt.Value));
-                a += 8; n++;
+                WsGun f = WsFind(Convert.ToString(r.Cells["From"].Value ?? "")), t = WsFind(Convert.ToString(r.Cells["To"].Value ?? ""));
+                if (f == null || t == null || f == t) continue;
+                if (t.Name.StartsWith("GrenadeLaunchers", StringComparison.Ordinal)) skipped.Add(f.Name + " -> " + t.Name + " (may still shoot bullets)");
+                if (n >= WsMaxPairs) { skipped.Add("more than " + WsMaxPairs + " swaps"); break; }
+                lines.Add(new KeyValuePair<uint, uint>(a, f.Code));
+                lines.Add(new KeyValuePair<uint, uint>(a + 4, unchecked(t.Block - f.Block)));
+                lines.Add(new KeyValuePair<uint, uint>(a + 8, t.Code));
+                a += 12; n++;
             }
             lines.Add(new KeyValuePair<uint, uint>(a, 0));
             return lines;
@@ -217,71 +185,6 @@ namespace Mambo
                 "Weapon Swap", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) == DialogResult.Yes;
         }
 
-        // ------------------------------------------------------------------ grab
-
-        private async Task WsGrabAsync()
-        {
-            if (wsBusy) { lblWs.Text = "Busy, wait a moment."; return; }
-            string name = (txtWsName.Text ?? "").Trim();
-            if (name.Length == 0) { lblWs.Text = "Type the gun's name first (for example U100)."; return; }
-            if (!memoryConnected) { lblWs.Text = "Connect first."; return; }
-            wsBusy = true;
-            if (ltBpTimer != null) ltBpTimer.Stop();
-            try
-            {
-                await LtCmdAsync("BPRESET");
-                await LtCmdAsync("BPSET " + WsShootCode.ToString("X8") + " X NOREARM");
-                uint gun = 0;
-                for (int s = 30; s > 0 && gun == 0; s--)
-                {
-                    lblWs.Text = "Shoot once with the " + name + " now... (" + s + " s)";
-                    for (int k = 0; k < 4 && gun == 0; k++)
-                    {
-                        await Task.Delay(250);
-                        List<string> lines = await SendLinesAsync("BPHITS", "END BPHITS", 5000);
-                        foreach (string line in lines)
-                        {
-                            if (!line.StartsWith("HIT ")) continue;
-                            string[] p = line.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
-                            if (p.Length < 8 + 32) continue;
-                            gun = ParseHexUInt(p[8 + 3]);
-                            break;
-                        }
-                    }
-                }
-                try { await LtCmdAsync("BPCLEAR"); } catch { }
-                if (gun == 0) { lblWs.Text = "No shot seen in 30 seconds. Click Grab Gun again and shoot once."; return; }
-                uint block = await AtRead32Async(gun + 0x3BC);
-                if (block < 0x10000000 || block >= 0x50000000) { lblWs.Text = "Gun " + gun.ToString("X8") + " has no settings block (" + block.ToString("X8") + "). Try again."; return; }
-
-                bool swapped = false;
-                foreach (DataGridViewRow r in gridWsPairs.Rows)
-                {
-                    string t = Convert.ToString(r.Cells["To"].Value ?? "");
-                    uint? bt = t.Length > 0 ? WsBlockOf(t) : null;
-                    if (LtCellOn(r, "On") && bt.HasValue && bt.Value == block && !string.Equals(t, name, StringComparison.OrdinalIgnoreCase)) swapped = true;
-                }
-
-                DataGridViewRow row = null;
-                foreach (DataGridViewRow r in gridWsGuns.Rows) if (string.Equals(LtCell(r, "Name"), name, StringComparison.OrdinalIgnoreCase)) { row = r; break; }
-                if (row == null) { int i = gridWsGuns.Rows.Add(); row = gridWsGuns.Rows[i]; }
-                row.Cells["Name"].Value = name;
-                row.Cells["Block"].Value = block.ToString("X8");
-                row.Cells["When"].Value = DateTime.Now.ToString("dd-MM HH:mm");
-                WsSaveAll(); WsRefreshNames();
-                lblWs.Text = name + " grabbed: gun " + gun.ToString("X8") + ", settings block " + block.ToString("X8") + "." +
-                             (swapped ? "  WARNING: this block is a swap target in your list - was this gun already swapped? Grab it with Weapon Swap off." : "");
-                txtWsName.Text = "";
-            }
-            finally
-            {
-                try { await LtCmdAsync("BPCLEAR"); } catch { }
-                wsBusy = false;
-            }
-        }
-
-        // ------------------------------------------------------------------ write
-
         private async Task WsWriteAsync(uint addr, uint[] words)
         {
             for (int i = 0; i < words.Length; i++) await AtWrite32Async(addr + (uint)(i * 4), words[i]);
@@ -290,28 +193,27 @@ namespace Mambo
         private async Task WsApplyListAsync()
         {
             if (!WsCheckGame()) return;
-            var problems = new List<string>();
-            var lines = WsListLines(problems);
+            var notes = new List<string>();
+            var lines = WsListLines(notes);
             foreach (var kv in lines) await AtWrite32Async(kv.Key, kv.Value);
-            int pairs = (lines.Count - 1) / 2;
-            lblWs.Text = "List written: " + pairs + " swap(s). Take out the gun again (switch away and back) to see it." +
-                         (problems.Count > 0 ? "  Skipped: " + string.Join(", ", problems) : "");
-            Log("Weapon Swap: list written, " + pairs + " swap(s).");
+            int pairs = (lines.Count - 1) / 3;
+            lblWs.Text = "List written: " + pairs + " swap(s). Switch to another gun and back to see it." + (notes.Count > 0 ? "  Note: " + string.Join(", ", notes) : "");
+            LtSaveGrid(gridWsPairs, WsPairsFile);
         }
 
         private async Task WsTurnOnAsync()
         {
             if (!WsCheckGame()) return;
-            var problems = new List<string>();
-            var lines = WsListLines(problems);
-            // order: list, cave, then the hook (the hook only runs when a gun is taken out: don't switch weapons while it writes)
-            foreach (var kv in lines) await AtWrite32Async(kv.Key, kv.Value);
+            var notes = new List<string>();
+            var lines = WsListLines(notes);
+            await WsWriteAsync(WsHookAddr, WsHookOff);      // hook off first, so the old cave never runs half-written
             await WsWriteAsync(WsCaveAddr, WsCave);
+            foreach (var kv in lines) await AtWrite32Async(kv.Key, kv.Value);
             await WsWriteAsync(WsHookAddr, WsHookOn);
-            int pairs = (lines.Count - 1) / 2;
-            lblWs.Text = "Weapon Swap ON with " + pairs + " swap(s). Switch to another gun and back to see it." +
-                         (problems.Count > 0 ? "  Skipped: " + string.Join(", ", problems) : "");
+            int pairs = (lines.Count - 1) / 3;
+            lblWs.Text = "Weapon Swap ON with " + pairs + " swap(s). Switch to another gun and back to see it." + (notes.Count > 0 ? "  Note: " + string.Join(", ", notes) : "");
             Log("Weapon Swap: ON, " + pairs + " swap(s).");
+            LtSaveGrid(gridWsPairs, WsPairsFile);
         }
 
         private async Task WsTurnOffAsync()
@@ -323,14 +225,14 @@ namespace Mambo
 
         private void WsCopyLines()
         {
-            var problems = new List<string>();
-            var lines = WsListLines(problems);
+            var notes = new List<string>();
+            var lines = WsListLines(notes);
             var sb = new System.Text.StringBuilder();
             for (int i = 0; i < WsCave.Length; i++) sb.AppendLine((WsCaveAddr + (uint)(i * 4)).ToString("X8") + " " + WsCave[i].ToString("X8"));
             foreach (var kv in lines) sb.AppendLine(kv.Key.ToString("X8") + " " + kv.Value.ToString("X8"));
             for (int i = 0; i < WsHookOn.Length; i++) sb.AppendLine((WsHookAddr + (uint)(i * 4)).ToString("X8") + " " + WsHookOn[i].ToString("X8"));
             Clipboard.SetText(sb.ToString());
-            lblWs.Text = "On lines copied (cave, list, hook, in the right order). Off = Turn Off button (4 hook lines)." + (problems.Count > 0 ? "  Skipped: " + string.Join(", ", problems) : "");
+            lblWs.Text = "On lines copied (cave, list, hook). Off = the 4 hook lines: 099A8E6C 386C008C / 70 4BF10D61 / 74 80FE03BC / 78 38670098.";
         }
     }
 }
