@@ -72,6 +72,7 @@
 #include <coreinit/cache.h>
 #include <coreinit/dynload.h>
 #include <coreinit/context.h>
+#include <coreinit/core.h>
 #include <coreinit/exception.h>
 #include <coreinit/memory.h>
 #include <coreinit/memorymap.h>
