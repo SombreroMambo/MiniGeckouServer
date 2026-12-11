@@ -24,6 +24,16 @@ namespace Mambo
         private static readonly string[] LtButtonNames = { "A", "B", "X", "Y", "L", "R", "ZL", "ZR", "PLUS", "MINUS", "UP", "DOWN", "LEFT", "RIGHT", "LSTICK", "RSTICK", "HOME" };
         private static readonly uint[] LtButtonBits = { 0x8000, 0x4000, 0x2000, 0x1000, 0x0020, 0x0010, 0x0080, 0x0040, 0x0008, 0x0004, 0x0200, 0x0100, 0x0800, 0x0400, 0x40000, 0x20000, 0x0002 };
 
+        // v20.4: the plugin answers "OK BUTTONS 00000100". The old code read the word "BUTTONS" as the value,
+        // so held buttons always came back as 0 (code toggles and "Hold Buttons..." never saw a press).
+        private static uint LtParseButtonsReply(string reply)
+        {
+            string[] parts = (reply ?? "").Split(new[] { ' ', '\t', '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
+            if (parts.Length < 2 || !parts[0].Equals("OK", StringComparison.OrdinalIgnoreCase)) return 0;
+            string hex = CleanHex(parts[parts.Length - 1]);
+            return IsHexString(hex) ? ParseHexUInt(hex) : 0;
+        }
+
         private static uint LtButtonsToMask(string text)
         {
             uint mask = 0;
@@ -220,9 +230,7 @@ namespace Mambo
                 if (status != null) status.Text = "Hold the buttons on the GamePad now... " + s;
                 await Task.Delay(1000);
             }
-            string reply = await LtCmdAsync("BUTTONS");
-            string hex = ExtractOkHex(reply);
-            uint mask = IsHexString(hex) ? ParseHexUInt(hex) : 0;
+            uint mask = LtParseButtonsReply(await LtCmdAsync("BUTTONS"));
             string names = LtMaskToButtons(mask);
             if (status != null) status.Text = mask == 0 ? "No buttons were held." : "Buttons: " + names;
             return names;
@@ -917,8 +925,7 @@ namespace Mambo
             ltActBusy = true;
             try
             {
-                string hex = ExtractOkHex(await LtCmdAsync("BUTTONS"));
-                uint held = IsHexString(hex) ? ParseHexUInt(hex) : 0;
+                uint held = LtParseButtonsReply(await LtCmdAsync("BUTTONS"));
                 foreach (LtCodeToggle t in ltActCode)
                 {
                     bool now = (held & t.Mask) == t.Mask;

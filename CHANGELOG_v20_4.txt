@@ -1,0 +1,4 @@
+MIYABI v20.4
+- Button Activators: code toggles and "Hold Buttons..." now see GamePad buttons.
+  MIYABI read the word "BUTTONS" from the plugin reply as the value, so it always got 0.
+  (Data activators like Super jump already worked: the plugin handles those itself.)
