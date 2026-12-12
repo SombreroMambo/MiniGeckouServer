@@ -4,3 +4,4 @@ MIYABI v20.8
   Colours per status, filter and search, counts at the top. Saved automatically in Progress.json.
 - Import adds or updates items from a JSON file (same number + title = updated). Export saves a backup.
 - "Copy Codes" copies an item's codes, ready for Multi-write.
+- Category filter and the list grouped by category (Player, Weapons, ...).

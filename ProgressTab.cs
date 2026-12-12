@@ -28,7 +28,7 @@ namespace Mambo
         private static readonly string[] PgStatuses = { "To do", "In progress", "On hold", "Done", "Skipped", "Not possible" };
         private List<PgItem> pgItems = new List<PgItem>();
         private ListView lvPg;
-        private ComboBox cmbPgFilter, cmbPgStatus;
+        private ComboBox cmbPgFilter, cmbPgStatus, cmbPgCat;
         private TextBox txtPgSearch, txtPgNumber, txtPgTitle, txtPgCategory, txtPgNotes, txtPgCodes;
         private Label lblPgCounts, lblPgUpdated;
         private PgItem pgEditing;
@@ -87,6 +87,12 @@ namespace Mambo
             cmbPgFilter.SelectedIndex = 0;
             cmbPgFilter.SelectedIndexChanged += delegate { PgRefresh(); };
             top.Controls.Add(cmbPgFilter);
+            top.Controls.Add(new Label { Text = "Category:", AutoSize = true, Padding = new Padding(8, 7, 0, 0) });
+            cmbPgCat = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 120 };
+            cmbPgCat.Items.Add("All");
+            cmbPgCat.SelectedIndex = 0;
+            cmbPgCat.SelectedIndexChanged += delegate { PgRefresh(); };
+            top.Controls.Add(cmbPgCat);
             top.Controls.Add(new Label { Text = "Search:", AutoSize = true, Padding = new Padding(8, 7, 0, 0) });
             txtPgSearch = new TextBox { Width = 160 };
             txtPgSearch.TextChanged += delegate { PgRefresh(); };
@@ -101,7 +107,7 @@ namespace Mambo
             root.Controls.Add(top, 0, 0);
             root.SetColumnSpan(top, 2);
 
-            lvPg = new ListView { Dock = DockStyle.Fill, View = View.Details, FullRowSelect = true, HideSelection = false, MultiSelect = false };
+            lvPg = new ListView { Dock = DockStyle.Fill, View = View.Details, FullRowSelect = true, HideSelection = false, MultiSelect = false, ShowGroups = true };
             lvPg.Columns.Add("Status", 95);
             lvPg.Columns.Add("#", 45);
             lvPg.Columns.Add("Title", 300);
@@ -172,13 +178,32 @@ namespace Mambo
             string filter = cmbPgFilter.SelectedItem as string ?? "All";
             string q = (txtPgSearch.Text ?? "").Trim();
             PgItem keep = pgEditing;
+            // category list (keeps the current choice)
+            string catSel = cmbPgCat.SelectedItem as string ?? "All";
+            var cats = pgItems.Select(delegate (PgItem x) { return x.Category ?? ""; }).Where(delegate (string c) { return c.Length > 0; }).Distinct().OrderBy(delegate (string c) { return c; }).ToList();
+            if (cmbPgCat.Items.Count != cats.Count + 1 || !cats.All(delegate (string c) { return cmbPgCat.Items.Contains(c); }))
+            {
+                cmbPgCat.BeginUpdate();
+                cmbPgCat.Items.Clear();
+                cmbPgCat.Items.Add("All");
+                foreach (string c in cats) cmbPgCat.Items.Add(c);
+                cmbPgCat.SelectedItem = cmbPgCat.Items.Contains(catSel) ? catSel : "All";
+                cmbPgCat.EndUpdate();
+            }
+            string catFilter = cmbPgCat.SelectedItem as string ?? "All";
             lvPg.BeginUpdate();
             lvPg.Items.Clear();
+            lvPg.Groups.Clear();
+            var groups = new Dictionary<string, ListViewGroup>();
             foreach (PgItem it in pgItems.OrderBy(delegate (PgItem x) { return PgNumberSort(x.Number); }).ThenBy(delegate (PgItem x) { return x.Title; }))
             {
                 if (filter != "All" && it.Status != filter) continue;
+                if (catFilter != "All" && (it.Category ?? "") != catFilter) continue;
                 if (q.Length > 0 && (it.Number + " " + it.Title + " " + it.Category + " " + it.Notes + " " + it.Codes).IndexOf(q, StringComparison.OrdinalIgnoreCase) < 0) continue;
-                var row = new ListViewItem(new[] { it.Status, it.Number, it.Title, it.Category }) { Tag = it, BackColor = PgColor(it.Status) };
+                string gname = (it.Category ?? "").Length > 0 ? it.Category : "(no category)";
+                ListViewGroup g;
+                if (!groups.TryGetValue(gname, out g)) { g = new ListViewGroup(gname, gname); groups[gname] = g; lvPg.Groups.Add(g); }
+                var row = new ListViewItem(new[] { it.Status, it.Number, it.Title, it.Category }, g) { Tag = it, BackColor = PgColor(it.Status) };
                 lvPg.Items.Add(row);
                 if (it == keep) row.Selected = true;
             }
