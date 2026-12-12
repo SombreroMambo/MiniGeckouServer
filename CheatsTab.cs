@@ -52,6 +52,7 @@ namespace Mambo
         private readonly HashSet<ChtCode> chtWasOn = new HashSet<ChtCode>();
         private readonly List<ChtCode> chtTurnOff = new List<ChtCode>();
         private DataGridView gridCht;
+        private TextBox txtChtSearch;   // v20.9: search all cheats
         private CheckBox chkChtActive;
         private Label lblChtStatus;
         private TextBox txtChtName, txtChtNote, txtChtLines, txtChtOff;
@@ -87,6 +88,12 @@ namespace Mambo
                 lblChtStatus.Text = chkChtActive.Checked ? "Applying cheats..." : "Stopped. (Cheats stay as they are in the game until you untick them while active, or use Restore All / F12.)";
             };
             bar1.Controls.Add(chkChtActive);
+            bar1.Controls.Add(new Label { Text = "Search:", AutoSize = true, Padding = new Padding(4, 7, 0, 0) });
+            txtChtSearch = new TextBox { Width = 170 };
+            Tip(txtChtSearch, "Shows only cheats with this text in the name, folder, note or lines - in ALL folders and games. Empty = normal view.");
+            txtChtSearch.TextChanged += delegate { ChtRefreshGrid(); };
+            txtChtSearch.KeyDown += delegate (object ks, KeyEventArgs ke) { if (ke.KeyCode == Keys.Escape) { ke.SuppressKeyPress = true; txtChtSearch.Text = ""; } };
+            bar1.Controls.Add(txtChtSearch);
             AddButton(bar1, "New Cheat", 85, ChtNew, "Makes a new empty cheat and opens its edit window.");
             AddButton(bar1, "Edit...", 60, ChtOpenEditor, "Opens the edit window of the selected cheat (or double-click it).");
             AddButton(bar1, "Move to Folder...", 120, ChtMoveMenu, "Moves the selected cheats into a folder. You can also drag cheats onto a folder on the left.");
@@ -95,7 +102,7 @@ namespace Mambo
             AddButton(bar1, "Remove", 70, ChtRemove, "Removes the selected cheats.");
             AddButton(bar1, "Up", 40, delegate { ChtMove(-1); }, "Moves the selected cheat up.");
             AddButton(bar1, "Down", 50, delegate { ChtMove(1); }, "Moves the selected cheat down.");
-            AddButton(bar1, "Import...", 75, ChtImport, "Adds cheats from a file (Cheats JSON, or a My Codes JSON: codes with the same Group become one cheat).");
+            AddButton(bar1, "Import...", 75, ChtImport, "Adds cheats from one or more files (pick several with Ctrl/Shift). You can also drag JSON files onto the list, or onto a game/folder on the left.");
             AddButton(bar1, "Export...", 75, ChtExport, "Saves all cheats to a file you can share or keep.");
             AddButton(bar1, "All Off (write normal)", 150, ChtAllOffAsync, "Unticks every cheat and writes all normal values back now.");
             lblChtStatus = NewLabel("Stopped.");
@@ -157,6 +164,11 @@ namespace Mambo
                 chtDownRow = -1;
                 if (drag.Count > 0) gridCht.DoDragDrop(new DataObject("MiyabiCheats", drag), DragDropEffects.Move);
             };
+            // v20.9: drop JSON files on the list = import them
+            gridCht.AllowDrop = true;
+            gridCht.DragEnter += delegate (object s, DragEventArgs e) { e.Effect = ChtDroppedFiles(e) != null ? DragDropEffects.Copy : DragDropEffects.None; };
+            gridCht.DragOver += delegate (object s, DragEventArgs e) { e.Effect = ChtDroppedFiles(e) != null ? DragDropEffects.Copy : DragDropEffects.None; };
+            gridCht.DragDrop += delegate (object s, DragEventArgs e) { string[] f = ChtDroppedFiles(e); if (f != null) ChtImportFiles(f, null); };
             var gridMenu = new ContextMenuStrip();
             var miMove = new ToolStripMenuItem("Move to Folder");
             var miGame = new ToolStripMenuItem("Set Game");
@@ -278,8 +290,10 @@ namespace Mambo
                 }).ToList();
                 if (codes.Count > 0) treeCht.DoDragDrop(new DataObject("MiyabiCheats", codes), DragDropEffects.Move);
             };
+            treeCht.DragEnter += delegate (object s, DragEventArgs e) { if (ChtDroppedFiles(e) != null) e.Effect = DragDropEffects.Copy; else if (e.Data.GetDataPresent("MiyabiCheats")) e.Effect = DragDropEffects.Move; };
             treeCht.DragOver += delegate (object s, DragEventArgs e)
             {
+                if (ChtDroppedFiles(e) != null) { e.Effect = DragDropEffects.Copy; return; }   // v20.9: JSON files onto a game/folder
                 if (!e.Data.GetDataPresent("MiyabiCheats")) { e.Effect = DragDropEffects.None; return; }
                 TreeNode n = treeCht.GetNodeAt(treeCht.PointToClient(new Point(e.X, e.Y)));
                 ChtNode t = n != null ? n.Tag as ChtNode : null;
@@ -287,6 +301,13 @@ namespace Mambo
             };
             treeCht.DragDrop += delegate (object s, DragEventArgs e)
             {
+                string[] dropped = ChtDroppedFiles(e);
+                if (dropped != null)
+                {
+                    TreeNode fn = treeCht.GetNodeAt(treeCht.PointToClient(new Point(e.X, e.Y)));
+                    ChtImportFiles(dropped, fn != null ? fn.Tag as ChtNode : null);
+                    return;
+                }
                 var codes = e.Data.GetData("MiyabiCheats") as List<ChtCode>;
                 TreeNode n = treeCht.GetNodeAt(treeCht.PointToClient(new Point(e.X, e.Y)));
                 ChtNode t = n != null ? n.Tag as ChtNode : null;
@@ -415,6 +436,9 @@ namespace Mambo
 
         private bool ChtInFilter(ChtCode c)
         {
+            string q = txtChtSearch != null ? txtChtSearch.Text.Trim() : "";
+            if (q.Length > 0)   // v20.9: search ignores the folder/game on the left
+                return ((c.Name ?? "") + "\n" + ChtFolderOf(c) + "\n" + (c.Note ?? "") + "\n" + (c.Lines ?? "") + "\n" + (c.OffLines ?? "")).IndexOf(q, StringComparison.OrdinalIgnoreCase) >= 0;
             if (chtGameFilter != null && !string.Equals(ChtGameOf(c), chtGameFilter, StringComparison.OrdinalIgnoreCase)) return false;
             if (chtFolderFilter == null) return true;
             return string.Equals(ChtFolderOf(c), chtFolderFilter, StringComparison.OrdinalIgnoreCase);
@@ -1148,33 +1172,65 @@ namespace Mambo
 
         private void ChtImport()
         {
-            using (var d = new OpenFileDialog { Filter = "MIYABI cheats or codes (*.json)|*.json|All files (*.*)|*.*" })
+            using (var d = new OpenFileDialog { Filter = "MIYABI cheats or codes (*.json)|*.json|All files (*.*)|*.*", Multiselect = true })
             {
                 if (d.ShowDialog(this) != DialogResult.OK) return;
-                string text = File.ReadAllText(d.FileName);
+                ChtImportFiles(d.FileNames, null);
+            }
+        }
+
+        // v20.9: import one or more files (Import button with several files picked, or files dragged onto the tab).
+        // target = folder node they were dropped on (null = the game/folder selected on the left, or the connected game).
+        private void ChtImportFiles(IEnumerable<string> files, ChtNode target)
+        {
+            int total = 0, fileCount = 0;
+            string importGame = target != null && !target.All ? GiNormalize(target.Game) : (chtGameFilter ?? ChtCurrentGame());
+            foreach (string f in files)
+            {
+                if (!File.Exists(f)) continue;
                 var added = new List<ChtCode>();
-                using (JsonDocument doc = JsonDocument.Parse(text))
+                try
                 {
-                    if (doc.RootElement.ValueKind != JsonValueKind.Array) { Log("Cheats: that file is not a list of cheats."); return; }
-                    bool isCheats = doc.RootElement.EnumerateArray().Any(delegate (JsonElement e) { JsonElement x; return e.ValueKind == JsonValueKind.Object && e.TryGetProperty("Lines", out x); });
-                    if (isCheats)
+                    string text = File.ReadAllText(f);
+                    using (JsonDocument doc = JsonDocument.Parse(text))
                     {
-                        var l = JsonSerializer.Deserialize<List<ChtCode>>(text);
-                        if (l != null) added.AddRange(l);
-                    }
-                    else
-                    {
-                        // My Codes file: codes with the same Group become one cheat, codes without a group stay single.
-                        var mc = JsonSerializer.Deserialize<List<McItem>>(text) ?? new List<McItem>();
-                        added.AddRange(ChtFromMyCodes(mc));
+                        if (doc.RootElement.ValueKind != JsonValueKind.Array) { Log("Cheats: " + Path.GetFileName(f) + " is not a list of cheats, skipped."); continue; }
+                        bool isCheats = doc.RootElement.EnumerateArray().Any(delegate (JsonElement e) { JsonElement x; return e.ValueKind == JsonValueKind.Object && e.TryGetProperty("Lines", out x); });
+                        if (isCheats)
+                        {
+                            var l = JsonSerializer.Deserialize<List<ChtCode>>(text);
+                            if (l != null) added.AddRange(l);
+                        }
+                        else
+                        {
+                            // My Codes file: codes with the same Group become one cheat, codes without a group stay single.
+                            var mc = JsonSerializer.Deserialize<List<McItem>>(text) ?? new List<McItem>();
+                            added.AddRange(ChtFromMyCodes(mc));
+                        }
                     }
                 }
-                string importGame = chtGameFilter ?? ChtCurrentGame();
-                foreach (ChtCode c in added) { c.Enabled = false; if (ChtGameOf(c).Length == 0) c.Game = importGame; }   // v19.9
+                catch (Exception ex) { Log("Cheats: could not read " + Path.GetFileName(f) + " (" + ex.Message + "), skipped."); continue; }
+                foreach (ChtCode c in added)
+                {
+                    c.Enabled = false;
+                    if (ChtGameOf(c).Length == 0) c.Game = importGame;   // v19.9
+                    if (target != null && !target.All && !string.IsNullOrEmpty(target.Folder)) c.Group = target.Folder;
+                }
                 chtItems.AddRange(added);
-                ChtSave(); ChtRefresh();
-                Log("Cheats: imported " + added.Count + " cheats into " + ChtGameLabel(GiNormalize(importGame)) + " (all off until you tick them).");
+                total += added.Count;
+                fileCount++;
+                Log("Cheats: " + Path.GetFileName(f) + " -> " + added.Count + " cheats.");
             }
+            if (fileCount == 0) return;
+            ChtSave(); ChtSaveFolders(); ChtRefresh();
+            Log("Cheats: imported " + total + " cheats from " + fileCount + " file(s) into " + ChtGameLabel(GiNormalize(importGame)) + (target != null && !string.IsNullOrEmpty(target.Folder) ? " > " + target.Folder : "") + " (all off until you tick them).");
+        }
+
+        private static string[] ChtDroppedFiles(DragEventArgs e)
+        {
+            if (!e.Data.GetDataPresent(DataFormats.FileDrop)) return null;
+            var f = e.Data.GetData(DataFormats.FileDrop) as string[];
+            return f != null && f.Length > 0 ? f : null;
         }
     }
 }

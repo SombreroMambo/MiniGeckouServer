@@ -1,0 +1,7 @@
+MIYABI v20.9
+- Cheats tab: Search box at the top. Shows cheats with that text in the name, folder, note or lines,
+  in ALL folders and games. Esc or empty = normal view.
+- Cheats tab: Import can take several files at once (Ctrl/Shift-click in the file window).
+- Cheats tab: drag JSON files from Windows onto the cheat list = import them.
+  Drop them onto a game or folder on the left = imported straight into that game/folder.
+- Includes v20.8 (Progress tab) and v20.6/v20.7 (write check, live compare).
