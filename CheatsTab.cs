@@ -930,6 +930,22 @@ namespace Mambo
             if (n > 0) Log("Cheats: kept the normal values of " + n + " addresses.");
         }
 
+        // v20.7: current values straight from the Wii U. The Code tab keeps a dump of the ORIGINAL code, so
+        // CodeReadWordsAsync returns old values for code addresses: a cheat's normal (OFF) line looked "already
+        // written" and was skipped. Code addresses are read live one by one, data addresses in chunks.
+        private async Task<Dictionary<uint, uint>> ChtReadLiveWordsAsync(IEnumerable<uint> addresses)
+        {
+            var list = addresses.Select(delegate (uint a) { return a & ~3u; }).Distinct().ToList();
+            var code = list.Where(delegate (uint a) { return CodeWordAt(a).HasValue; }).ToList();
+            var data = list.Where(delegate (uint a) { return !CodeWordAt(a).HasValue; }).ToList();
+            Dictionary<uint, uint> result = data.Count > 0 ? await CodeReadWordsAsync(data) : new Dictionary<uint, uint>();
+            foreach (uint a in code)
+            {
+                try { result[a] = await AtRead32Async(a); } catch (Exception) { }   // unknown = always write
+            }
+            return result;
+        }
+
         // ------------------------------------------------------------------ writing
 
         private async Task<int> ChtWriteLinesAsync(List<ChtLine> lines, bool onlyIfDifferent)
@@ -942,8 +958,8 @@ namespace Mambo
                 if (!a.HasValue) return -1;   // a pointer isn't valid right now: write nothing (half a cheat can crash)
                 where.Add(new KeyValuePair<uint, uint>(a.Value, lines[i].Value));
             }
-            Dictionary<uint, uint> now = onlyIfDifferent ? await CodeReadWordsAsync(where.Select(delegate (KeyValuePair<uint, uint> p) { return p.Key; })) : null;
-            await ChtCaptureOriginalsAsync(where.Select(delegate (KeyValuePair<uint, uint> p) { return p.Key; }), now);
+            Dictionary<uint, uint> now = onlyIfDifferent ? await ChtReadLiveWordsAsync(where.Select(delegate (KeyValuePair<uint, uint> p) { return p.Key; })) : null;
+            await ChtCaptureOriginalsAsync(where.Select(delegate (KeyValuePair<uint, uint> p) { return p.Key; }), null);   // v20.7: originals from the code dump (true originals), not the live values
             int written = 0;
             foreach (var p in where)
             {
@@ -969,6 +985,7 @@ namespace Mambo
                     Log("Cheats: WRITE CHECK FAILED at " + p.Key.ToString("X8", CultureInfo.InvariantCulture) + " (wanted " + p.Value.ToString("X8", CultureInfo.InvariantCulture) + "). Stopped this cheat here, the lines after it were NOT written. It will try again.");
                     return -2;
                 }
+                if (now != null) now[p.Key] = p.Value;   // v20.7: same address twice in one cheat compares with the new value
                 written++;
             }
             return written;

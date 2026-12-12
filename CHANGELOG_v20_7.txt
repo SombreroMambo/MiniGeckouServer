@@ -1,0 +1,7 @@
+MIYABI v20.7
+- Cheats: "only write if different" now reads the CURRENT value from the Wii U for code addresses.
+  Before, it compared with the Code tab's dump of the original code, so a normal (OFF) line could be
+  skipped as "already written" and a patch was not fully undone.
+- Cheats: a cheat may write the same address more than once (safe order for function-start patches,
+  e.g. 0B0A5434 4E800020 / 0B0A5438 4E800020 / 0B0A5434 38600000); the second write is no longer skipped.
+- Cheats: kept originals still come from the original code dump (true originals).
