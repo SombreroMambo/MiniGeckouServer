@@ -9,7 +9,7 @@ using System.Windows.Forms;
 namespace Mambo
 {
     // v20.8: Progress tab - your own to-do list for a hacking project.
-    //  Each item has a status (To do / In progress / On hold / Done / Not possible), a number, a title,
+    //  Each item has a status (To do / In progress / On hold / Done / Skipped / Not possible), a number, a title,
     //  a category, notes and codes. Saved in Progress.json next to the other MIYABI data.
     //  Import adds items from a JSON file (items with the same number + title are updated, not doubled).
     public sealed partial class Form1
@@ -25,7 +25,7 @@ namespace Mambo
             public string Updated { get; set; } = "";
         }
 
-        private static readonly string[] PgStatuses = { "To do", "In progress", "On hold", "Done", "Not possible" };
+        private static readonly string[] PgStatuses = { "To do", "In progress", "On hold", "Done", "Skipped", "Not possible" };
         private List<PgItem> pgItems = new List<PgItem>();
         private ListView lvPg;
         private ComboBox cmbPgFilter, cmbPgStatus;
@@ -63,6 +63,7 @@ namespace Mambo
                 case "Done": return Color.FromArgb(200, 240, 200);
                 case "In progress": return Color.FromArgb(200, 220, 250);
                 case "On hold": return Color.FromArgb(250, 235, 190);
+                case "Skipped": return Color.FromArgb(225, 225, 240);
                 case "Not possible": return Color.FromArgb(235, 235, 235);
                 default: return Color.White;
             }

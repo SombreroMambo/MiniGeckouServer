@@ -1,6 +1,6 @@
 MIYABI v20.8
 - New "Progress" tab: your own list of things to find, with a status per item
-  (To do / In progress / On hold / Done / Not possible), a number, title, category, notes and codes.
+  (To do / In progress / On hold / Done / Skipped / Not possible), a number, title, category, notes and codes.
   Colours per status, filter and search, counts at the top. Saved automatically in Progress.json.
 - Import adds or updates items from a JSON file (same number + title = updated). Export saves a backup.
 - "Copy Codes" copies an item's codes, ready for Multi-write.
