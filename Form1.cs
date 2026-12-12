@@ -98,7 +98,7 @@ namespace Mambo
 
         public Form1()
         {
-            Text = "MIYABI v20.5";
+            Text = "MIYABI v20.6";
             StartPosition = FormStartPosition.CenterScreen;
             MinimumSize = new Size(1180, 820);
             Size = new Size(1240, 860);
@@ -190,7 +190,7 @@ namespace Mambo
             PictureBox logo = LoadTopLogo();
             if (logo != null) top.Controls.Add(logo);
             else top.Controls.Add(new Label { Text = "MIYABI", AutoSize = true, Font = new Font(Font, FontStyle.Bold), Padding = new Padding(0, 7, 4, 0) });
-            top.Controls.Add(new Label { Text = "v20.5", AutoSize = true, Font = new Font(Font, FontStyle.Bold), Padding = new Padding(0, 7, 8, 0) });
+            top.Controls.Add(new Label { Text = "v20.6", AutoSize = true, Font = new Font(Font, FontStyle.Bold), Padding = new Padding(0, 7, 8, 0) });
             lblTopTitleInfo = new Label { Text = "Title: Not detected", AutoSize = true, Padding = new Padding(0, 7, 18, 0) };
             Tip(lblTopTitleInfo, "The running game: name and title ID, read automatically when you connect (plugin v6.1), or through FTPiiU, or the name you set.");
             top.Controls.Add(lblTopTitleInfo);
@@ -2487,23 +2487,48 @@ namespace Mambo
                     continue;
                 }
 
-                bool captured = await EnsureOriginalCapturedAsync(address, row);
-                if (!captured)
+                // v20.6: retry the original read, write, then READ BACK and retry. If a line still did not land,
+                // STOP: rows after it (usually a hook into a cave) must never be written onto a broken cave.
+                bool captured = false;
+                for (int t = 0; t < 3 && !captured; t++)
                 {
-                    row.Cells["Status"].Value = "Original capture failed";
+                    try { captured = await EnsureOriginalCapturedAsync(address, row); } catch (Exception) { captured = false; }
+                    if (!captured) await Task.Delay(80);
+                }
+                bool success = false;
+                string lastReply = "";
+                if (captured)
+                {
+                    uint want = ParseHexUInt(value);
+                    for (int t = 0; t < 4 && !success; t++)
+                    {
+                        try
+                        {
+                            lastReply = await SendCommandWithRetryAsync("WRITE32 " + address + " " + value, 8000, null, 2);
+                            if ((lastReply ?? "").Trim().StartsWith("ERR", StringComparison.OrdinalIgnoreCase)) { success = false; }
+                            else success = await AtRead32Async(ParseHexUInt(address)) == want;
+                        }
+                        catch (Exception ex) { lastReply = ex.Message; success = false; }
+                        if (!success) await Task.Delay(80);
+                    }
+                }
+                if (!success)
+                {
+                    row.Cells["Status"].Value = captured ? "FAILED (read back wrong) - STOPPED here" : "Original capture failed - STOPPED here";
                     failed++;
-                    continue;
+                    bool after = false;
+                    int skipped = 0;
+                    foreach (DataGridViewRow r2 in rows)
+                    {
+                        if (r2 == row) { after = true; continue; }
+                        if (after) { r2.Cells["Status"].Value = "Not written (stopped after a failed line)"; skipped++; }
+                    }
+                    Log("Multi-write STOPPED at " + address + ": the line did not write after 4 tries (" + lastReply + "). " + skipped + " row(s) after it were NOT written, so no hook jumps into a half-written cave. Press Write again to retry.");
+                    break;
                 }
-
-                string reply = await SendCommandWithRetryAsync("WRITE32 " + address + " " + value, 8000, null, 2);
-                bool success = reply.StartsWith("OK", StringComparison.OrdinalIgnoreCase);
-                row.Cells["Status"].Value = success ? (IsPointerText(addrText) ? "OK (" + address + ")" : "OK") : reply;
-                if (success)
-                {
-                    ok++;
-                    RegisterWriteLog(address, value);
-                }
-                else failed++;
+                row.Cells["Status"].Value = IsPointerText(addrText) ? "OK (" + address + ")" : "OK";
+                ok++;
+                RegisterWriteLog(address, value);
 
                 count++;
                 if (delayMs > 0) await Task.Delay(delayMs);

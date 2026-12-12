@@ -949,8 +949,26 @@ namespace Mambo
             {
                 uint cur;
                 if (now != null && now.TryGetValue(p.Key, out cur) && cur == p.Value) continue;
-                await AtCaptureOriginalAsync(p.Key);
-                await AtWrite32Async(p.Key, p.Value);
+                try { await AtCaptureOriginalAsync(p.Key); } catch (Exception) { }
+                // v20.6: write, read back, try again. If a line still did not land, STOP here so the
+                // lines after it (usually the hook that jumps into a cave) are never written onto a broken cave.
+                bool ok = false;
+                for (int attempt = 1; attempt <= 4 && !ok; attempt++)
+                {
+                    try
+                    {
+                        await AtWrite32Async(p.Key, p.Value);
+                        uint back = await AtRead32Async(p.Key);
+                        ok = back == p.Value;
+                    }
+                    catch (Exception) { ok = false; }
+                    if (!ok && attempt < 4) await Task.Delay(60);
+                }
+                if (!ok)
+                {
+                    Log("Cheats: WRITE CHECK FAILED at " + p.Key.ToString("X8", CultureInfo.InvariantCulture) + " (wanted " + p.Value.ToString("X8", CultureInfo.InvariantCulture) + "). Stopped this cheat here, the lines after it were NOT written. It will try again.");
+                    return -2;
+                }
                 written++;
             }
             return written;
@@ -996,14 +1014,16 @@ namespace Mambo
                 {
                     var off = ChtParse(c.OffLines);
                     off.Reverse();
-                    if (off.Count > 0 && await ChtWriteLinesAsync(off, true) >= 0) turnedOff++;
+                    int offResult = off.Count > 0 ? await ChtWriteLinesAsync(off, true) : 0;
+                    if (offResult == -2) continue;   // v20.6: a normal line did not land, try again next round
+                    if (off.Count > 0 && offResult >= 0) turnedOff++;
                     chtTurnOff.Remove(c);
                     chtWasOn.Remove(c);
                     chtOnceDone.Remove(c);
                 }
 
                 // 2) cheats that are on
-                int applied = 0, broken = 0;
+                int applied = 0, broken = 0, failedWrite = 0;
                 string curGame = ChtCurrentGame();
                 int otherGame = 0;
                 foreach (ChtCode c in chtItems.Where(delegate (ChtCode x) { return x.Enabled; }).ToList())
@@ -1015,12 +1035,13 @@ namespace Mambo
                     if (lines.Count == 0) continue;
                     if (!chtWasOn.Contains(c)) await ChtEnsureNormalAsync(c);
                     int r = await ChtWriteLinesAsync(lines, true);
+                    if (r == -2) { failedWrite++; continue; }
                     if (r < 0) { broken++; continue; }
                     chtWasOn.Add(c);
                     if (c.Mode == "Once") chtOnceDone.Add(c);
                     applied++;
                 }
-                lblChtStatus.Text = "Active: " + applied + " cheat(s) on" + (turnedOff > 0 ? ", " + turnedOff + " switched back to normal" : "") + (broken > 0 ? ", " + broken + " waiting (pointer not valid right now)" : "") + (otherGame > 0 ? ", " + otherGame + " skipped (other game)" : "") + ".";
+                lblChtStatus.Text = "Active: " + applied + " cheat(s) on" + (turnedOff > 0 ? ", " + turnedOff + " switched back to normal" : "") + (broken > 0 ? ", " + broken + " waiting (pointer not valid right now)" : "") + (failedWrite > 0 ? ", " + failedWrite + " write check failed (trying again)" : "") + (otherGame > 0 ? ", " + otherGame + " skipped (other game)" : "") + ".";
             }
             catch (InvalidOperationException ex) when (ex.Message.IndexOf("display rows", StringComparison.OrdinalIgnoreCase) >= 0)
             {
@@ -1063,7 +1084,7 @@ namespace Mambo
             try
             {
                 int n = await ChtWriteLinesAsync(lines, false);
-                Log(n < 0 ? "Cheats: a pointer is not valid right now, nothing written." : "Cheats: wrote " + n + " line(s) (" + (on ? "ON" : "normal") + ").");
+                Log(n == -2 ? "Cheats: a line did not write (see above), stopped there." : n < 0 ? "Cheats: a pointer is not valid right now, nothing written." : "Cheats: wrote " + n + " line(s) (" + (on ? "ON" : "normal") + ").");
             }
             catch (Exception ex) { Log("Cheats: write failed: " + ex.Message); }
         }

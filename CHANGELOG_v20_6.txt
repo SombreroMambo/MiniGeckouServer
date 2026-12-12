@@ -1,0 +1,9 @@
+MIYABI v20.6
+- Cheats: every line is read back after writing and written again (up to 4 tries) if it did not land.
+  If a line still fails, the cheat STOPS at that line: the lines after it (the hook) are not written,
+  so a hook never jumps into a half-written cave. The cheat tries again next round. Status shows
+  "write check failed (trying again)".
+- Cheats: switching off also retries a failed line next round instead of giving up.
+- Multi-write: same read-back check and retries. If a row still fails ("Original capture failed" or wrong
+  read back) the whole write STOPS there and the rows after it show "Not written (stopped after a failed line)".
+- Reminder: OffLines are written bottom line first, so write them in normal top-to-bottom order in a cheat.
