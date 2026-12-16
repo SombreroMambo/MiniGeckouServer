@@ -26,9 +26,14 @@ jobs:
 
       - name: Build plugin
         run: |
-          docker run --rm -v "$GITHUB_WORKSPACE:/src" -w /src "$IMG" bash -c '
+          docker run --rm -e IMG="$IMG" -v "$GITHUB_WORKSPACE:/src" -w /src "$IMG" bash -c '
             set -e
             if ! command -v git >/dev/null; then apt-get update && apt-get install -y git; fi
+            if [ "$IMG" != "devkitpro/devkitppc:latest" ]; then
+              # mirror image: its wut can be older than the plugin system needs, so build the newest wut first
+              git clone --depth 1 https://github.com/devkitPro/wut.git /tmp/wut
+              make -C /tmp/wut -j4 install
+            fi
             git clone --depth 1 https://github.com/wiiu-env/WiiUPluginSystem.git /tmp/wups
             make -C /tmp/wups install
             git clone --depth 1 https://github.com/wiiu-env/libkernel.git /tmp/libkernel
