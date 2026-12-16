@@ -10,14 +10,23 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
-    container: devkitpro/devkitppc:latest
+    env:
+      DEVKITPRO: /opt/devkitpro
+      DEVKITPPC: /opt/devkitpro/devkitPPC
     steps:
       - name: Get the code
         uses: actions/checkout@v4
 
+      - name: Install devkitPro (Wii U) without Docker Hub
+        run: |
+          wget -q https://apt.devkitpro.org/install-devkitpro-pacman
+          chmod +x install-devkitpro-pacman
+          sudo ./install-devkitpro-pacman </dev/null
+          sudo dkp-pacman -S --noconfirm --needed wiiu-dev
+          sudo chown -R "$USER" /opt/devkitpro
+
       - name: Install tools, the Wii U Plugin System, libkernel and libmappedmemory
         run: |
-          if ! command -v git >/dev/null; then apt-get update && apt-get install -y git; fi
           git clone --depth 1 https://github.com/wiiu-env/WiiUPluginSystem.git /tmp/wups
           make -C /tmp/wups install
           git clone --depth 1 https://github.com/wiiu-env/libkernel.git /tmp/libkernel
