@@ -102,6 +102,7 @@
 #include <cmath>
 #include <cstdlib>
 #include "toojpeg.h"
+#include "webpage.h"
 #include <cstdarg>
 #include <cstdint>
 #include <cstdio>
@@ -113,13 +114,14 @@
 
 WUPS_PLUGIN_NAME("MiniGeckou Server");
 WUPS_PLUGIN_DESCRIPTION("MiniGeckou memory server for MIYABI (port 7333) - v6, breakpoints, copy, buttons");
-WUPS_PLUGIN_VERSION("v0.8.4");
+WUPS_PLUGIN_VERSION("v0.9.0");
 WUPS_PLUGIN_AUTHOR("MiniGeckou");
 WUPS_PLUGIN_LICENSE("MIT");
 
 // Sockets: WUPS_PLUGIN_NAME already switches them on in current WUPS (adding WUPS_USE_WUT_SOCKETS() again breaks the build).
 
 static constexpr int SERVER_PORT          = 7333;
+static constexpr int WEB_PORT             = 8080;       // v0.9.0: MIYABI Mini web page (iPhone)
 static constexpr uint32_t MAX_DUMP        = 0x01000000; // 16 MB per DUMP / DUMPBIN
 static constexpr size_t MAX_LINE          = 0x40000;    // 256 KB command line (WRITEHEX, READMANY)
 static constexpr int MAX_FREEZE           = 128;
@@ -127,6 +129,7 @@ static constexpr uint32_t DEFAULT_RESULTS = 1000;
 
 static std::thread *sServerThread = nullptr;
 static std::thread *sFreezeThread = nullptr;
+static std::thread *sWebThread    = nullptr;   // v0.9.0
 static std::atomic<bool> sRun{false};
 
 // ------------------------------------------------------------------ memory helpers
@@ -473,6 +476,7 @@ struct FreezeEntry {
 static FreezeEntry sFreeze[MAX_FREEZE];
 static int sFreezeCount = 0;
 static OSMutex sFreezeMutex;
+static OSMutex sCmdMutex;      // v0.9.0: one command at a time (MIYABI + web page)
 
 // ------------------------------------------------------------------ v6: copy every frame
 // Copies 1-3 words from SRC to DST over and over. With offsets, the words are floats and the
@@ -2047,7 +2051,7 @@ static bool HandleCommand(int fd, const std::string &line) {
     for (auto &ch : cmd) ch = (char) toupper((unsigned char) ch);
 
     if (cmd == "PING") SendStr(fd, "OK MINIGECKOU 7\n");
-    else if (cmd == "VERSION") SendStr(fd, "OK MINIGECKOU 7 v0.8.4\n");
+    else if (cmd == "VERSION") SendStr(fd, "OK MINIGECKOU 7 v0.9.0\n");
     else if (cmd == "HELP") CmdHelp(fd);
     else if (cmd == "QUIT") { SendStr(fd, "OK BYE\n"); return false; }
     else if (cmd == "READ32") CmdRead(fd, a, 32);
@@ -2154,8 +2158,124 @@ static void ServerLoop() {
         Conn c{client, std::string()};
         std::string line;
         while (sRun && NextLine(c, listenFd, line)) {
-            if (!HandleCommand(client, line)) break;
+            OSLockMutex(&sCmdMutex);
+            bool goOn = HandleCommand(client, line);
+            OSUnlockMutex(&sCmdMutex);
+            if (!goOn) break;
         }
+        close(client);
+    }
+    close(listenFd);
+}
+
+
+// ------------------------------------------------------------------ v0.9.0: MIYABI Mini web page (port 8080)
+// GET /      -> the page (web/index.html, built into src/webpage.h)
+// POST /cmd  -> body = command lines (only the safe ones below), answer = the normal answer lines
+
+static bool WebAllowed(const std::string &line) {
+    std::vector<std::string> a = Split(line);
+    if (a.empty()) return false;
+    std::string cmd = a[0];
+    for (auto &ch : cmd) ch = (char) toupper((unsigned char) ch);
+    static const char *const ok[] = {"PING", "VERSION", "TITLE", "TITLEINFO", "READ32", "READMANY", "WRITE32", "POINTER", nullptr};
+    for (int i = 0; ok[i]; i++) if (cmd == ok[i]) return true;
+    return false;
+}
+
+static bool WebRecv(int fd, std::string &buf, size_t want) {
+    // Reads until buf has `want` bytes (want = 0: until the end of the headers). 3 seconds max.
+    int waited = 0;
+    while (sRun) {
+        if (want == 0 && buf.find("\r\n\r\n") != std::string::npos) return true;
+        if (want != 0 && buf.size() >= want) return true;
+        if (buf.size() > MAX_LINE) return false;
+        fd_set fds;
+        FD_ZERO(&fds);
+        FD_SET(fd, &fds);
+        timeval tv{};
+        tv.tv_usec = 200000;
+        int r = select(fd + 1, &fds, nullptr, nullptr, &tv);
+        if (r < 0) return false;
+        if (r == 0) { waited += 200; if (waited >= 3000) return false; continue; }
+        char tmp[4096];
+        int n = recv(fd, tmp, sizeof(tmp), 0);
+        if (n <= 0) return false;
+        buf.append(tmp, (size_t) n);
+    }
+    return false;
+}
+
+static void WebHandle(int fd) {
+    std::string buf;
+    if (!WebRecv(fd, buf, 0)) return;
+    size_t hdrEnd = buf.find("\r\n\r\n") + 4;
+    std::string head = buf.substr(0, hdrEnd);
+    std::string method = head.substr(0, head.find(' '));
+    size_t p1 = head.find(' ') + 1;
+    std::string path = head.substr(p1, head.find(' ', p1) - p1);
+    size_t q = path.find('?');
+    if (q != std::string::npos) path = path.substr(0, q);
+
+    if (method == "GET" && (path == "/" || path == "/index.html")) {
+        size_t len = 0;
+        for (int i = 0; kWebPage[i]; i++) len += strlen(kWebPage[i]);
+        SendF(fd, "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: %u\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n", (unsigned) len);
+        for (int i = 0; kWebPage[i]; i++) SendStr(fd, kWebPage[i]);
+        return;
+    }
+    if (method == "POST" && path == "/cmd") {
+        size_t clen = 0;
+        std::string low = head;
+        for (auto &ch : low) ch = (char) tolower((unsigned char) ch);
+        size_t cl = low.find("content-length:");
+        if (cl != std::string::npos) clen = (size_t) strtoul(low.c_str() + cl + 15, nullptr, 10);
+        if (clen > MAX_LINE) { SendStr(fd, "HTTP/1.1 413 Too Large\r\nConnection: close\r\n\r\n"); return; }
+        if (!WebRecv(fd, buf, hdrEnd + clen)) return;
+        std::string body = buf.substr(hdrEnd, clen);
+        SendStr(fd, "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n");
+        size_t pos = 0;
+        while (pos < body.size()) {
+            size_t nl = body.find('\n', pos);
+            if (nl == std::string::npos) nl = body.size();
+            std::string line = body.substr(pos, nl - pos);
+            pos = nl + 1;
+            while (!line.empty() && (line.back() == '\r' || line.back() == ' ')) line.pop_back();
+            if (line.empty()) continue;
+            if (!WebAllowed(line)) { SendStr(fd, "ERR NOT_ALLOWED_FROM_WEB\n"); continue; }
+            OSLockMutex(&sCmdMutex);
+            HandleCommand(fd, line);
+            OSUnlockMutex(&sCmdMutex);
+        }
+        return;
+    }
+    SendStr(fd, "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+}
+
+static void WebLoop() {
+    int listenFd = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    if (listenFd < 0) return;
+    int one = 1;
+    setsockopt(listenFd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+    sockaddr_in addr{};
+    addr.sin_family      = AF_INET;
+    addr.sin_port        = htons(WEB_PORT);
+    addr.sin_addr.s_addr = htonl(INADDR_ANY);
+    if (bind(listenFd, (sockaddr *) &addr, sizeof(addr)) < 0 || listen(listenFd, 8) < 0) {
+        close(listenFd);
+        return;
+    }
+    while (sRun) {
+        fd_set fds;
+        FD_ZERO(&fds);
+        FD_SET(listenFd, &fds);
+        timeval tv{};
+        tv.tv_usec = 200000;
+        if (select(listenFd + 1, &fds, nullptr, nullptr, &tv) <= 0) continue;
+        int client = accept(listenFd, nullptr, nullptr);
+        if (client < 0) continue;
+        WebHandle(client);
+        shutdown(client, SHUT_WR);
         close(client);
     }
     close(listenFd);
@@ -2166,6 +2286,7 @@ static void StartServer() {
     sRun          = true;
     sServerThread = new std::thread(ServerLoop);
     sFreezeThread = new std::thread(FreezeLoop);
+    sWebThread    = new std::thread(WebLoop);
 }
 
 static void StopServer() {
@@ -2174,6 +2295,11 @@ static void StopServer() {
     sServerThread->join();
     delete sServerThread;
     sServerThread = nullptr;
+    if (sWebThread) {
+        sWebThread->join();
+        delete sWebThread;
+        sWebThread = nullptr;
+    }
     if (sFreezeThread) {
         sFreezeThread->join();
         delete sFreezeThread;
@@ -2185,6 +2311,7 @@ static void StopServer() {
 
 INITIALIZE_PLUGIN() {
     OSInitMutex(&sFreezeMutex);
+    OSInitMutex(&sCmdMutex);
     // v0.7.1: the breakpoint syscalls are installed only when you set the first breakpoint
     // (v0.7.0 did it here at boot and the console stayed on a black screen).
 }

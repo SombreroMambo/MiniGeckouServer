@@ -1,5 +1,11 @@
 # MiniGeckou Server v7 (Wii U side of MIYABI, port 7333)
 
+v0.9.0: **MIYABI Mini** web page for your phone. Open `http://<Wii U IP>:8080` in Safari/Brave/Firefox on the
+same Wi-Fi while a game runs. Tabs: Cheats (import MIYABI cheat JSONs, tick/untick, Keep mode while the page is open),
+Multi-write (with read-back, stops at a failed line, Restore originals) and Quick read. The page only allows
+PING, VERSION, TITLE, TITLEINFO, READ32, READMANY, WRITE32 and POINTER. MIYABI on port 7333 works as before.
+The page source is web/index.html; after changing it run `python3 web/make_header.py` (makes src/webpage.h).
+
 v7.0 makes breakpoints really work. On a normal Wii U the kernel's "set data breakpoint" call is an
 empty stub, so before v7 the CPU breakpoint was never switched on (MIYABI showed "catcher ran 0x").
 The plugin now installs its own small kernel function for it while it is loaded (same idea as the
