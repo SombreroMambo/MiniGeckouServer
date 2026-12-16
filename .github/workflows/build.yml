@@ -10,32 +10,33 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
-    env:
-      DEVKITPRO: /opt/devkitpro
-      DEVKITPPC: /opt/devkitpro/devkitPPC
     steps:
       - name: Get the code
         uses: actions/checkout@v4
 
-      - name: Install devkitPro (Wii U) without Docker Hub
+      - name: Get a devkitPPC image (Docker Hub first, then GitHub mirrors)
         run: |
-          wget -q https://apt.devkitpro.org/install-devkitpro-pacman
-          chmod +x install-devkitpro-pacman
-          sudo ./install-devkitpro-pacman </dev/null
-          sudo dkp-pacman -S --noconfirm --needed wiiu-dev
-          sudo chown -R "$USER" /opt/devkitpro
-
-      - name: Install tools, the Wii U Plugin System, libkernel and libmappedmemory
-        run: |
-          git clone --depth 1 https://github.com/wiiu-env/WiiUPluginSystem.git /tmp/wups
-          make -C /tmp/wups install
-          git clone --depth 1 https://github.com/wiiu-env/libkernel.git /tmp/libkernel
-          make -C /tmp/libkernel install
-          git clone --depth 1 https://github.com/wiiu-env/libmappedmemory.git /tmp/libmappedmemory
-          make -C /tmp/libmappedmemory install
+          for img in devkitpro/devkitppc:latest ghcr.io/wiiu-env/devkitppc:20250608 ghcr.io/wiiu-env/devkitppc:20241128 ghcr.io/wiiu-env/devkitppc:20240704 ghcr.io/wiiu-env/devkitppc:20240505 ghcr.io/wiiu-env/devkitppc:20231112; do
+            for try in 1 2 3; do
+              if docker pull "$img"; then echo "IMG=$img" >> "$GITHUB_ENV"; echo "Using $img"; exit 0; fi
+              sleep 10
+            done
+          done
+          echo "No devkitPPC image could be downloaded"; exit 1
 
       - name: Build plugin
-        run: make
+        run: |
+          docker run --rm -v "$GITHUB_WORKSPACE:/src" -w /src "$IMG" bash -c '
+            set -e
+            if ! command -v git >/dev/null; then apt-get update && apt-get install -y git; fi
+            git clone --depth 1 https://github.com/wiiu-env/WiiUPluginSystem.git /tmp/wups
+            make -C /tmp/wups install
+            git clone --depth 1 https://github.com/wiiu-env/libkernel.git /tmp/libkernel
+            make -C /tmp/libkernel install
+            git clone --depth 1 https://github.com/wiiu-env/libmappedmemory.git /tmp/libmappedmemory
+            make -C /tmp/libmappedmemory install
+            make
+          '
 
       - name: Upload MiniGeckoUServer.wps
         uses: actions/upload-artifact@v4
@@ -46,8 +47,7 @@ jobs:
       - name: Save the .wps to the "bin" branch (so it can be fetched with git)
         if: github.ref == 'refs/heads/main'
         run: |
-          git config --global --add safe.directory "$GITHUB_WORKSPACE"
-          mkdir -p /tmp/binout && cp MiniGeckoUServer.wps /tmp/binout/
+          mkdir -p /tmp/binout && sudo cp MiniGeckoUServer.wps /tmp/binout/ && sudo chown -R "$USER" /tmp/binout
           cd /tmp/binout
           git init -q
           git config user.name "build-bot"
