@@ -61,6 +61,10 @@
 //   v0.7.2: code breakpoint (X) now uses a trap instruction + PROGRAM exception (IABR crashed).
 //   BPSET A X [NOREARM]                    -> code breakpoint (trap): catches the moment
 //                                             the game RUNS the instruction at code address A (registers!)
+//   v0.9.1: BPSET ... COND rN OP VALUE     -> only count a hit when register rN (or LR) fits. OP = EQ NE GT LT (whole numbers, no sign)
+//           BPSET ... COND @rN+OFF OP VALUE -> the same for the 4 bytes of memory at rN+OFF
+//           BPSET ... SPLIT rN              -> one hit line per value of rN (who is who: player, enemies...)
+//           FRAMES                          -> OK FRAMES n = pictures drawn so far (stands still = the game is frozen)
 //   v0.8.3: BPSET A [R|W|RW|X] [NOREARM] MEM rN LEN [+OFF] -> also copies LEN (hex, max 100) bytes from
 //           register rN (+OFF) at the moment of each new hit; BPHITS then adds "MEM i addr len hex" lines.
 //   v0.8.4: crash catcher. CRASHINFO -> crash reports (type, address, LR, DAR, registers, call chain, code words)
@@ -114,7 +118,7 @@
 
 WUPS_PLUGIN_NAME("MiniGeckou Server");
 WUPS_PLUGIN_DESCRIPTION("MiniGeckou memory server for MIYABI (port 7333) - v6, breakpoints, copy, buttons");
-WUPS_PLUGIN_VERSION("v0.9.0");
+WUPS_PLUGIN_VERSION("v0.9.1");
 WUPS_PLUGIN_AUTHOR("MiniGeckou");
 WUPS_PLUGIN_LICENSE("MIT");
 
@@ -578,7 +582,7 @@ static OSExceptionCallbackFn sPrevDsi = nullptr, sPrevBrk = nullptr;
 static bool sDsiInstalled = false, sBrkInstalled = false;
 
 struct BpHit {
-    uint32_t srr0, lr, dar, count;
+    uint32_t srr0, lr, dar, count, split;
     uint32_t gpr[32];
     uint32_t memAddr, memLen;   // v0.8.3: memory copied at the moment of the hit (BPSET ... MEM rN LEN [+OFF])
     uint8_t mem[256];
@@ -598,6 +602,29 @@ static volatile int sMemReg = -1;          // v0.8.3: register whose memory is c
 static volatile int32_t sMemOff = 0;
 static volatile uint32_t sMemLen = 0;
 
+// v0.9.1: condition ("only when r3 = ...") and split ("one line per r3"). 32 = LR.
+static volatile int sCondReg = -1, sCondOp = 0, sSplitReg = -1;   // op: 0 EQ, 1 NE, 2 GT, 3 LT
+static volatile bool sCondMem = false;
+static volatile int32_t sCondOff = 0;
+static volatile uint32_t sCondVal = 0;
+static volatile uint32_t sBpSkipped = 0;   // hits that did not fit the condition
+static volatile bool sBpSkip = false;      // last one did not fit: arm again right away
+static volatile int sStepBudget = 0;       // how many times we may step over the breakpoint before the next loop round
+
+static uint32_t CtxReg(OSContext *ctx, int r) { return r == 32 ? ctx->lr : ctx->gpr[r & 31]; }
+
+static bool CondFits(OSContext *ctx) {
+    if (sCondReg < 0) return true;
+    uint32_t v = CtxReg(ctx, sCondReg);
+    if (sCondMem) {
+        uint32_t a = v + (uint32_t) sCondOff;
+        if ((a & 3) || a < 0x10000000 || a >= 0x50000000 || !OSIsAddressValid(a)) return false;
+        v = *(volatile uint32_t *) a;
+    }
+    uint32_t w = sCondVal;
+    return sCondOp == 0 ? v == w : (sCondOp == 1 ? v != w : (sCondOp == 2 ? v > w : v < w));
+}
+
 static void CopyHitMemory(BpHit &h, OSContext *ctx) {
     h.memAddr = 0; h.memLen = 0;
     if (sMemReg < 0 || sMemReg > 31 || sMemLen == 0) return;
@@ -616,12 +643,13 @@ static void RecordHit(OSContext *ctx) {
     sBpArmed = false;
     sBpTotal = sBpTotal + 1;
     int n = sHitCount, i = 0;
-    for (; i < n; i++) if (sHits[i].srr0 == ctx->srr0) break;
+    for (; i < n; i++) if (sHits[i].srr0 == ctx->srr0 && (sSplitReg < 0 || sHits[i].split == CtxReg(ctx, sSplitReg))) break;
     if (i < n) sHits[i].count++;
     else if (n < MAX_HITS) {
         BpHit &h = sHits[n];
         h.srr0 = ctx->srr0; h.lr = ctx->lr; h.dar = sBpExec ? ctx->srr0 : ctx->dar; h.count = 1;
         for (int r = 0; r < 32; r++) h.gpr[r] = ctx->gpr[r];
+        h.split = sSplitReg < 0 ? 0 : CtxReg(ctx, sSplitReg);
         CopyHitMemory(h, ctx);
         sHitCount = n + 1;
     }
@@ -723,7 +751,8 @@ static BOOL DsiCallback(OSContext *ctx) {
     // DSISR bit 0x00400000 = "data breakpoint matched".
     if (bp && !sBpExec && (ctx->dsisr & 0x00400000)) {
         ScSetDABR(0, FALSE);   // off on this core, so the instruction can run (re-armed 50 ms later)
-        RecordHit(ctx);
+        if (CondFits(ctx)) RecordHit(ctx);
+        else { sBpSkipped = sBpSkipped + 1; sBpSkip = true; sBpArmed = false; }   // v0.9.1: armed again within 5 ms
         return TRUE;           // go on
     }
     if (CrashHandle(ctx, OS_EXCEPTION_TYPE_DSI)) return TRUE;   // v0.8.4
@@ -743,15 +772,30 @@ static uint32_t sSwAddr = 0, sSwOrig = 0, sSwDstPhys = 0, sSwOrigPhys = 0, sSwTr
 static uint8_t *sSwBuf = nullptr;
 static volatile bool sSwTrapIn = false;
 
-static void SwPut(uint32_t srcPhys) {
-    SyscallKernelCopy(sSwDstPhys, srcPhys, 4);
-    DCFlushRange((void *) sSwAddr, 4);
-    ICInvalidateRange((void *) sSwAddr, 4);
+// v0.9.1: with a condition or split we may not miss the next call (it can come microseconds later, for the
+// next kart or enemy). So the trap goes back right after the instruction ran: a second trap on the NEXT
+// instruction (sStep...) tells us when that is. Not possible on a jump: then we wait for the loop as before.
+static uint32_t sStepAddr = 0, sStepDstPhys = 0, sStepOrigPhys = 0;
+static bool sStepOk = false;
+static volatile bool sStepIn = false;
+
+static void SwPutAt(uint32_t addr, uint32_t dstPhys, uint32_t srcPhys) {
+    SyscallKernelCopy(dstPhys, srcPhys, 4);
+    DCFlushRange((void *) addr, 4);
+    ICInvalidateRange((void *) addr, 4);
 }
+static void SwPut(uint32_t srcPhys) { SwPutAt(sSwAddr, sSwDstPhys, srcPhys); }
 
 static void SwRemove() {
     if (sSwTrapIn && sSwAddr) SwPut(sSwOrigPhys);
     sSwTrapIn = false;
+    if (sStepIn && sStepAddr) SwPutAt(sStepAddr, sStepDstPhys, sStepOrigPhys);
+    sStepIn = false;
+}
+
+static bool IsJump(uint32_t w) {
+    uint32_t op = w >> 26, xo = (w >> 1) & 0x3FF;
+    return op == 16 || op == 17 || op == 18 || (op == 19 && (xo == 16 || xo == 528 || xo == 50));
 }
 
 // Prepares a code breakpoint at addr. Returns an error text, or nullptr when OK.
@@ -776,16 +820,45 @@ static const char *SwPrepare(uint32_t addr) {
     if (ReadPhys32(dst, via) && via != cur) return "destination check failed";
     sSwAddr = addr; sSwOrig = cur; sSwDstPhys = dst;
     sSwOrigPhys = bufPhys + 0x20; sSwTrapPhys = bufPhys + 0x40;
+    // the instruction after it (for stepping over)
+    sStepOk = false; sStepAddr = 0;
+    uint32_t next = addr + 4;
+    if (!IsJump(cur) && IsCodeAddress(next) && OSIsAddressValid(next)) {
+        uint32_t nw = *(volatile uint32_t *) next, nd = OSEffectiveToPhysical(next), nv = 0;
+        if (nd && nw != TRAP_WORD && (!ReadPhys32(nd, nv) || nv == nw)) {
+            w[24] = nw;         // +0x60 original of the next instruction
+            DCFlushRange(sSwBuf, 0x80);
+            sStepDstPhys = nd; sStepOrigPhys = bufPhys + 0x60; sStepAddr = next;
+            sStepOk = true;
+        }
+    }
     return nullptr;
 }
 
 static BOOL PrgCallback(OSContext *ctx) {
     sBrkCalls = sBrkCalls + 1;
+    if (sBpExec && sStepAddr && ctx->srr0 == sStepAddr) {       // v0.9.1: the instruction has run
+        if (sStepIn) {
+            SwPutAt(sStepAddr, sStepDstPhys, sStepOrigPhys);
+            sStepIn = false;
+            if (sBpAddr && !sSwTrapIn) { SwPut(sSwTrapPhys); sSwTrapIn = true; sBpArmed = true; }
+        } else {
+            ICInvalidateRange((void *) sStepAddr, 4);
+        }
+        return TRUE;
+    }
     if (sBpExec && sSwAddr && ctx->srr0 == sSwAddr) {
         if (sSwTrapIn) {
             SwPut(sSwOrigPhys);   // original back: the game runs it when we return
             sSwTrapIn = false;
-            RecordHit(ctx);
+            bool fits = CondFits(ctx);
+            if (fits) RecordHit(ctx);
+            else { sBpSkipped = sBpSkipped + 1; sBpArmed = false; }
+            if ((sCondReg >= 0 || sSplitReg >= 0) && (!fits || sBpRearm) && sBpAddr && sStepOk && !sStepIn && sStepBudget > 0) {
+                sStepBudget = sStepBudget - 1;
+                SwPutAt(sStepAddr, sStepDstPhys, sSwTrapPhys);
+                sStepIn = true;
+            } else if (!fits) sBpSkip = true;
         } else {
             ICInvalidateRange((void *) sSwAddr, 4);  // another core still had the trap cached
         }
@@ -838,13 +911,17 @@ static bool BpArm() {
         if (!sSwTrapIn) { SwPut(sSwTrapPhys); sSwTrapIn = true; }
     } else ScSetDABR(DabrValue(sBpAddr, sBpRead, sBpWrite), TRUE);
     sDabrResult = 1;
+    sBpSkip  = false;
     sBpArmed = true;
     return true;
 }
 
 static void BpOff() {
-    SwRemove();          // code breakpoint: original instruction back first
-    sBpAddr = 0;
+    bool stepping = sBpAddr && sBpExec && (sCondReg >= 0 || sSplitReg >= 0);
+    sBpAddr = 0;         // first: nobody may arm it again
+    if (stepping) OSSleepTicks(OSMillisecondsToTicks(2));   // let a core that is in our catcher finish
+    SwRemove();          // code breakpoint: original instruction back
+    sBpSkip = false;
     sBpArmed = false;
     if (sSyscallsPatched) ScSetDABR(0, TRUE);
 }
@@ -874,6 +951,7 @@ static void BpUninstall() {
 // its finished picture to the TV (or GamePad), we let the GPU copy it into a plain (linear) RGBA8 picture
 // and wait for the GPU. That is all the game thread does (v0.8.1: the shrinking moved to the server thread,
 // so the game stutters less). Nothing happens unless MIYABI asks.
+static volatile uint32_t sFrames = 0;    // v0.9.1: pictures the game drew for the TV
 static volatile int sScrWant = 0;        // 0 = nothing, 1 = TV, 2 = GamePad
 static volatile int sScrReady = 0;       // 1 = sScrCopy holds a fresh picture
 static volatile uint32_t sScrSrcW = 0, sScrSrcH = 0;
@@ -935,6 +1013,7 @@ static void ScrCapture(const GX2ColorBuffer *cb, int target) {
 }
 
 DECL_FUNCTION(void, GX2CopyColorBufferToScanBuffer, const GX2ColorBuffer *colorBuffer, GX2ScanTarget scanTarget) {
+    if (scanTarget == GX2_SCAN_TARGET_TV) sFrames = sFrames + 1;
     int want = sScrWant;
     if (want != 0 && colorBuffer) {
         if ((want == 1 && scanTarget == GX2_SCAN_TARGET_TV) || (want == 2 && scanTarget == GX2_SCAN_TARGET_DRC0)) ScrCapture(colorBuffer, want);
@@ -999,8 +1078,9 @@ static void FreezeLoop() {
         OSUnlockMutex(&sFreezeMutex);
 
         // Re-arm the breakpoint 50 ms after a hit (so the game can go on between hits).
-        if (sBpAddr && !sBpArmed && sBpRearm &&
-            OSTicksToMilliseconds(OSGetSystemTime() - (OSTime) sBpLastHitTick) > 50) BpArm();
+        sStepBudget = 60;     // v0.9.1: at most 12,000 steps a second, so a busy function can't stop the game
+        if (sBpAddr && !sBpArmed && (sBpSkip || (sBpRearm &&
+            OSTicksToMilliseconds(OSGetSystemTime() - (OSTime) sBpLastHitTick) > 50))) BpArm();
 
         OSSleepTicks(OSMillisecondsToTicks(5));
     }
@@ -1699,7 +1779,18 @@ static void CmdCopyList(int fd) {
     SendStr(fd, out);
 }
 
-// BPSET ADDRESS R|W|RW|X [NOREARM]
+static bool ParseReg(std::string t, int &reg) {   // "r3", "3" or "LR" (= 32)
+    for (auto &ch : t) ch = (char) toupper((unsigned char) ch);
+    if (t == "LR") { reg = 32; return true; }
+    if (!t.empty() && t[0] == 'R') t = t.substr(1);
+    if (t.empty() || t.size() > 2 || t.find_first_not_of("0123456789") != std::string::npos) return false;
+    int n = atoi(t.c_str());
+    if (n > 31) return false;
+    reg = n;
+    return true;
+}
+
+// BPSET ADDRESS R|W|RW|X [NOREARM] [MEM ...] [COND ...] [SPLIT ...]
 static void CmdBpSet(int fd, const std::vector<std::string> &a) {
     uint32_t addr;
     if (a.size() < 2 || !ParseHex(a[1], addr)) { SendStr(fd, "ERR USAGE BPSET ADDRESS [R|W|RW|X] [NOREARM]\n"); return; }
@@ -1707,10 +1798,33 @@ static void CmdBpSet(int fd, const std::vector<std::string> &a) {
     for (auto &ch : m) ch = (char) toupper((unsigned char) ch);
     bool rearm = true;
     int memReg = -1; int32_t memOff = 0; uint32_t memLen = 0;
+    int condReg = -1, condOp = 0, splitReg = -1; bool condMem = false; int32_t condOff = 0; uint32_t condVal = 0;
     for (size_t i = 2; i < a.size(); i++) {
         std::string w = a[i];
         for (auto &ch : w) ch = (char) toupper((unsigned char) ch);
         if (w == "NOREARM") rearm = false;
+        if (w == "SPLIT") {
+            if (i + 1 >= a.size() || !ParseReg(a[i + 1], splitReg)) { SendStr(fd, "ERR BAD_SPLIT (example: SPLIT r3)\n"); return; }
+        }
+        if (w == "COND") {   // COND rN OP VALUE  or  COND @rN[+OFF|-OFF] OP VALUE
+            bool good = i + 3 < a.size() && ParseHex(a[i + 3], condVal);
+            if (good) {
+                std::string t = a[i + 1], op = a[i + 2];
+                for (auto &ch : op) ch = (char) toupper((unsigned char) ch);
+                condMem = !t.empty() && t[0] == '@';
+                if (condMem) t = t.substr(1);
+                size_t p = t.find_first_of("+-");
+                if (p != std::string::npos) {
+                    uint32_t o = 0;
+                    good = condMem && ParseHex(t.substr(p + 1), o);
+                    condOff = t[p] == '-' ? -(int32_t) o : (int32_t) o;
+                    t = t.substr(0, p);
+                }
+                condOp = op == "EQ" ? 0 : (op == "NE" ? 1 : (op == "GT" ? 2 : (op == "LT" ? 3 : -1)));
+                good = good && condOp >= 0 && ParseReg(t, condReg);
+            }
+            if (!good) { SendStr(fd, "ERR BAD_COND (example: COND r3 EQ 12345678)\n"); return; }
+        }
         if (w == "MEM" && i + 2 < a.size()) {   // MEM rN LEN [+OFF|-OFF]  (LEN and OFF hex)
             std::string r = a[i + 1];
             if (!r.empty() && (r[0] == 'r' || r[0] == 'R')) r = r.substr(1);
@@ -1744,6 +1858,7 @@ static void CmdBpSet(int fd, const std::vector<std::string> &a) {
     if (!exec && !sBpRead && !sBpWrite) sBpWrite = true;
     sBpRearm = rearm;
     sMemReg = -1;            // no copying during the self-test
+    sCondReg = -1; sSplitReg = -1; sBpSkipped = 0;
 
     // Self-test (data breakpoints only): arm as READ, read the address ourselves, see if our catcher runs.
     const char *selftest = "SKIPPED";
@@ -1764,10 +1879,13 @@ static void CmdBpSet(int fd, const std::vector<std::string> &a) {
         sBpRearm = rearm;
     }
     sMemOff = memOff; sMemLen = memLen; sMemReg = memReg;
+    sCondMem = condMem; sCondOff = condOff; sCondOp = condOp; sCondVal = condVal; sCondReg = condReg;
+    sSplitReg = splitReg;
     sBpAddr = addr;
     BpArm();
-    SendF(fd, "OK BPSET %08X %s%s%s%s DABR=%d SELFTEST=%s MEM=%d\n", (unsigned) addr, exec ? "X" : "", sBpRead ? "R" : "", sBpWrite ? "W" : "",
-          rearm ? "" : " NOREARM", (int) sDabrResult, selftest, memReg >= 0 ? (int) memLen : 0);
+    SendF(fd, "OK BPSET %08X %s%s%s%s DABR=%d SELFTEST=%s MEM=%d COND=%d SPLIT=%d STEP=%d\n", (unsigned) addr, exec ? "X" : "", sBpRead ? "R" : "", sBpWrite ? "W" : "",
+          rearm ? "" : " NOREARM", (int) sDabrResult, selftest, memReg >= 0 ? (int) memLen : 0,
+          condReg >= 0 ? 1 : 0, splitReg, exec && sStepOk ? 1 : 0);
 }
 
 static void CmdBpInfo(int fd) {
@@ -1778,9 +1896,9 @@ static void CmdBpInfo(int fd) {
 
 static void CmdBpHits(int fd) {
     std::string out;
-    char buf[64];
+    char buf[192];
     int n = sHitCount;
-    snprintf(buf, sizeof(buf), "OK BPHITS %d TOTAL %u ARMED %d BP %08X DABR %d DSI %u BRK %u\n", n, (unsigned) sBpTotal, sBpArmed ? 1 : 0, (unsigned) sBpAddr, (int) sDabrResult, (unsigned) sDsiCalls, (unsigned) sBrkCalls);
+    snprintf(buf, sizeof(buf), "OK BPHITS %d TOTAL %u ARMED %d BP %08X DABR %d DSI %u BRK %u SKIPPED %u\n", n, (unsigned) sBpTotal, sBpArmed ? 1 : 0, (unsigned) sBpAddr, (int) sDabrResult, (unsigned) sDsiCalls, (unsigned) sBrkCalls, (unsigned) sBpSkipped);
     out = buf;
     for (int i = 0; i < n; i++) {
         const BpHit &h = sHits[i];
@@ -1985,7 +2103,7 @@ static void CmdHelp(int fd) {
             "MEMMAP | MODULES | SYMBOL A | TITLE | TITLEINFO | KINFO A | KTEST FLUSH A / SC / LIB\n"
             "FREEZE A V [8|16|32] [BTN=hex] [MODE=HOLD|TOGGLE] [ADDF] | UNFREEZE A | UNFREEZEALL | FREEZELIST\n"
             "COPY ID SRC DST COUNT [OX OY OZ] [BTN=hex] [MODE=..] | UNCOPY ID | COPYCLEAR | COPYLIST  (SRC/DST: A or A>OFF>OFF)\n"
-            "BUTTONS | AUTOHOLD MASK [COMBO] | TURBO MASK [COMBO] [FRAMES] | BPSET A [R|W|RW|X] [NOREARM] | BPHITS | BPINFO | BPRESET | BPCLEAR\n"
+            "BUTTONS | AUTOHOLD MASK [COMBO] | TURBO MASK [COMBO] [FRAMES] | BPSET A [R|W|RW|X] [NOREARM] [COND rN EQ|NE|GT|LT V] [SPLIT rN] | FRAMES | BPHITS | BPINFO | BPRESET | BPCLEAR\n"
             "CRASHINFO | CRASHCLEAR | CRASHMODE [HOLD|PASS|OFF]\n"
             "END HELP\n");
 }
@@ -2051,7 +2169,7 @@ static bool HandleCommand(int fd, const std::string &line) {
     for (auto &ch : cmd) ch = (char) toupper((unsigned char) ch);
 
     if (cmd == "PING") SendStr(fd, "OK MINIGECKOU 7\n");
-    else if (cmd == "VERSION") SendStr(fd, "OK MINIGECKOU 7 v0.9.0\n");
+    else if (cmd == "VERSION") SendStr(fd, "OK MINIGECKOU 7 v0.9.1\n");
     else if (cmd == "HELP") CmdHelp(fd);
     else if (cmd == "QUIT") { SendStr(fd, "OK BYE\n"); return false; }
     else if (cmd == "READ32") CmdRead(fd, a, 32);
@@ -2110,9 +2228,10 @@ static bool HandleCommand(int fd, const std::string &line) {
             SendF(fd, "OK TURBO MASK=%08X COMBO=%08X FRAMES=%u ON=%d\n", mask, combo, fr, mask ? 1 : 0);
         }
     }
+    else if (cmd == "FRAMES") SendF(fd, "OK FRAMES %u\n", (unsigned) sFrames);
     else if (cmd == "BPSET") CmdBpSet(fd, a);
     else if (cmd == "BPHITS") CmdBpHits(fd);
-    else if (cmd == "BPRESET") { sHitCount = 0; sBpTotal = 0; if (sBpAddr && !sBpArmed) BpArm(); SendStr(fd, "OK BPRESET\n"); }
+    else if (cmd == "BPRESET") { sHitCount = 0; sBpTotal = 0; sBpSkipped = 0; if (sBpAddr && !sBpArmed) BpArm(); SendStr(fd, "OK BPRESET\n"); }
     else if (cmd == "BPCLEAR") { BpOff(); SendStr(fd, "OK BPCLEAR\n"); }
     else if (cmd == "BPINFO") CmdBpInfo(fd);
     else if (cmd == "CRASHINFO") CmdCrashInfo(fd);

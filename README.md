@@ -1,4 +1,7 @@
-# MiniGeckou Server v7 (Wii U side of MIYABI, port 7333)
+# MiniGeckou Server v7 (Wii U side of Echidna, port 7333)
+
+v0.9.1: breakpoints with a condition ("only when r3 = ...") and split ("one line per r3"), and FRAMES
+(counts the pictures the game draws, so Echidna can see a frozen game). Needed for Echidna v26.
 
 v0.9.0: **MIYABI Mini** web page for your phone. Open `http://<Wii U IP>:8080` in Safari/Brave/Firefox on the
 same Wi-Fi while a game runs. Tabs: Cheats (import MIYABI cheat JSONs, tick/untick, Keep mode while the page is open),
